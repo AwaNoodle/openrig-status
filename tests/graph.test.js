@@ -186,3 +186,12 @@ test("renamed agents keep their links", () => {
   g = G.renameAgent(g, ids[0], "Lead").graph;
   assert.deepEqual(g.links, [{ id: "a1->a2", from: "a1", to: "a2" }]);
 });
+
+test("addAgent skips a numbered name already taken by a rename (review finding)", () => {
+  let { g, ids } = withAgents("Planner", "Coder");
+  g = G.renameAgent(g, ids[0], "coder 2").graph;
+  g = G.addAgent(g, { type: "Coder", x: 0, y: 0 }).graph;
+  assert.deepEqual(g.agents.map((a) => a.name), ["coder 2", "Coder 1", "Coder 3"]);
+  g = G.addAgent(g, { type: "Coder", x: 0, y: 0 }).graph;
+  assert.equal(g.agents[3].name, "Coder 4");
+});

@@ -15,11 +15,19 @@
     return graph.agents.find((a) => a.id === id) || null;
   }
 
+  // True when an agent other than exceptId already has this name, ignoring case.
+  function nameTaken(graph, name, exceptId) {
+    const wanted = name.toLowerCase();
+    return graph.agents.some((a) => a.id !== exceptId && a.name.toLowerCase() === wanted);
+  }
+
   function addAgent(graph, { type, x, y }) {
     if (!AGENT_TYPES.includes(type)) {
       throw new Error(`Unknown agent type: ${type}`);
     }
-    const count = (graph.typeCounts[type] || 0) + 1;
+    // Skip numbers whose name is already taken, e.g. by a renamed agent.
+    let count = (graph.typeCounts[type] || 0) + 1;
+    while (nameTaken(graph, `${type} ${count}`, null)) count++;
     const agent = { id: `a${graph.nextId}`, type, name: `${type} ${count}`, x, y };
     return {
       graph: {
@@ -40,8 +48,7 @@
     const name = String(rawName).trim();
     if (name === "") return fail("Name cannot be empty");
     if (name.length > MAX_NAME_LENGTH) return fail(`Name must be ${MAX_NAME_LENGTH} characters or fewer`);
-    const taken = graph.agents.some((a) => a.id !== id && a.name.toLowerCase() === name.toLowerCase());
-    if (taken) return fail(`Another agent is already called ${name}`);
+    if (nameTaken(graph, name, id)) return fail(`Another agent is already called ${name}`);
     return {
       graph: { ...graph, agents: graph.agents.map((a) => (a.id === id ? { ...a, name } : a)) },
       error: null,
