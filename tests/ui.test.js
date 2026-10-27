@@ -1,0 +1,233 @@
+// Loads the real index.html in jsdom and drives the main user paths.
+// Not a browser: no layout, no real pointer capture. It catches script
+// errors and wiring mistakes between the UI and the model.
+const test = require("node:test");
+const { JSDOM, VirtualConsole, ResourceLoader } = require("jsdom");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+
+const REPO = path.join(__dirname, "..");
+const KEY = "openrig-rig-editor.v1";
+const errors = [];
+
+// jsdom gives file:// pages no localStorage, so serve the repo files under a
+// pretend http origin instead.
+class RepoLoader extends ResourceLoader {
+  fetch(url) {
+    const file = path.join(REPO, new URL(url).pathname);
+    return Promise.resolve(fs.readFileSync(file));
+  }
+}
+
+async function load(savedStorage) {
+  const vc = new VirtualConsole();
+  vc.on("jsdomError", (e) => errors.push(e.message));
+  vc.on("error", (e) => errors.push(String(e)));
+  const dom = new JSDOM(fs.readFileSync(path.join(REPO, "index.html"), "utf8"), {
+    url: "http://localhost/index.html",
+    runScripts: "dangerously",
+    resources: new RepoLoader(),
+    pretendToBeVisual: true,
+    virtualConsole: vc,
+    beforeParse(window) {
+      window.confirm = () => true;
+      window.Element.prototype.setPointerCapture = function () {};
+      window.Element.prototype.scrollTo = function () {};
+      window.URL.createObjectURL = () => "blob:x";
+      window.URL.revokeObjectURL = () => {};
+      window.addEventListener("error", (e) => errors.push(e.message));
+      if (savedStorage) for (const [k, v] of Object.entries(savedStorage)) window.localStorage.setItem(k, v);
+    },
+  });
+  await new Promise((resolve) => dom.window.addEventListener("load", resolve));
+  return dom.window;
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 5));
+
+test("editing journey: view, edit, create, delete and reload rigs", async () => {
+  let w = await load();
+  const d = w.document;
+  const $ = (sel) => d.querySelector(sel);
+  const $$ = (sel) => [...d.querySelectorAll(sel)];
+  const saved = () => JSON.parse(w.localStorage.getItem(KEY));
+  const savedRig = (name) => saved().rigs.find((r) => r.spec.name === name).spec;
+  const member = (q) => {
+    const [pod] = q.split(".");
+    return $$(`.pod[data-pod="${pod}"] .member`).find((m) => m.title.startsWith(q + " "));
+  };
+  const setField = async (key, value) => {
+    const input = $(`#panel [data-key="${key}"]`);
+    assert.ok(input, `field ${key} exists`);
+    input.value = value;
+    input.dispatchEvent(new w.Event("change", { bubbles: true }));
+    await tick();
+  };
+  const toast = () => $("#toast").textContent;
+
+  // 1. Examples are seeded and the first one opens.
+  assert.deepEqual($$("#rig-list button").map((b) => b.childNodes[0].textContent), ["starter", "code-review", "research", "pm", "factory", "kernel"]);
+  assert.equal($("#rig-title").textContent, "starter");
+  assert.equal($("#problem-badge").textContent, "Valid spec");
+  assert.equal($$(".pod").length, 1);
+  assert.equal($$(".member").length, 2);
+  assert.equal($$(".link-group").length, 1);
+
+  // 2. Open factory: 3 pods, 7 members, 11 links (2 pod-local, 9 cross-pod).
+  $$("#rig-list button")[4].click();
+  assert.equal($("#rig-title").textContent, "factory");
+  assert.equal($$(".pod").length, 3);
+  assert.equal($$(".member").length, 7);
+  assert.equal($$(".link-group").length, 11);
+
+  // 3. Back to starter. Duplicate link is refused; another kind is added.
+  $$("#rig-list button")[0].click();
+  member("dev.build").querySelector(".port").click();
+  assert.ok($("#canvas").classList.contains("linking"));
+  member("dev.review").click();
+  assert.match(toast(), /already delegates_to/);
+  $("#link-kind").value = "can_observe";
+  $("#link-kind").dispatchEvent(new w.Event("change"));
+  member("dev.review").querySelector(".port").click();
+  member("dev.build").click();
+  assert.equal($$(".link-group").length, 2);
+  assert.deepEqual(savedRig("starter").pods[0].edges.map((e) => e.kind), ["delegates_to", "can_observe"]);
+  assert.match($("#panel h3").textContent, /Link/, "new link is selected");
+
+  // 4. Change the link's kind in the inspector.
+  await setField("edge-kind", "escalates_to");
+  assert.deepEqual(savedRig("starter").pods[0].edges.map((e) => e.kind), ["delegates_to", "escalates_to"]);
+
+  // 5. Delete the selected link with the keyboard.
+  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+  assert.equal($$(".link-group").length, 1);
+
+  // 6. Edit a member: label, then rename its id (links follow).
+  member("dev.build").click();
+  assert.equal($('#panel [data-key="member-id"]').value, "build");
+  await setField("member-label", "Builder");
+  assert.equal(member("dev.build").querySelector(".member-name").textContent, "Builder");
+  await setField("member-id", "impl");
+  assert.ok(member("dev.impl"), "renamed member on canvas");
+  assert.deepEqual(savedRig("starter").pods[0].edges, [{ kind: "delegates_to", from: "impl", to: "review" }]);
+  assert.match($("#panel").textContent, /dev-impl@starter/);
+  // Typing Backspace inside a field must not delete the member.
+  const idInput = $('#panel [data-key="member-id"]');
+  idInput.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+  assert.ok(member("dev.impl"), "Backspace in a field does not delete");
+
+  // 7. Invalid id is refused and the field goes back.
+  await setField("member-id", "bad.id");
+  assert.match(toast(), /no dots/);
+  assert.equal($('#panel [data-key="member-id"]').value, "impl");
+
+  // 8. Terminal runtime hides agent_ref/profile and keeps spec valid.
+  await setField("member-runtime", "terminal");
+  assert.equal($('#panel [data-key="member-agent-ref"]'), null);
+  assert.equal($("#problem-badge").textContent, "Valid spec");
+  await setField("member-runtime", "claude-code");
+  assert.equal(savedRig("starter").pods[0].members[0].agent_ref, "local:agents/impl");
+
+  // 9. Add a pod and a member, link across pods.
+  $("#add-pod").click();
+  assert.equal($$(".pod").length, 2);
+  assert.equal($("#problem-badge").textContent, "1 problem", "empty pod is flagged");
+  await setField("pod-label", "Orchestration");
+  await setField("pod-id", "orch");
+  assert.ok($('.pod[data-pod="orch"]'));
+  [...$$("#panel button")].find((b) => b.textContent === "Add member").click();
+  await tick();
+  await setField("member-id", "lead");
+  assert.equal($("#problem-badge").textContent, "Valid spec");
+  member("orch.lead").querySelector(".port").click();
+  member("dev.impl").click();
+  assert.deepEqual(savedRig("starter").edges, [{ kind: "can_observe", from: "orch.lead", to: "dev.impl" }]);
+
+  // 10. Pod rename keeps cross-pod links and layout.
+  $('.pod[data-pod="orch"] .pod-header').click();
+  await setField("pod-id", "lead-pod");
+  assert.deepEqual(savedRig("starter").edges, [{ kind: "can_observe", from: "lead-pod.lead", to: "dev.impl" }]);
+  const record = saved().rigs.find((r) => r.spec.name === "starter");
+  assert.ok(record.layout["lead-pod"] && !record.layout.orch, "layout key follows the pod id");
+
+  // 11. Drag a pod by its header; the click after the drag does not select it.
+  $("#canvas").click();
+  const header = $('.pod[data-pod="lead-pod"] .pod-header');
+  const before = { ...record.layout["lead-pod"] };
+  // jsdom has no PointerEvent; a MouseEvent with a pointerId stands in.
+  const pe = (type, x, y) => {
+    const ev = new w.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
+    Object.defineProperty(ev, "pointerId", { value: 1 });
+    return ev;
+  };
+  header.dispatchEvent(pe("pointerdown", 100, 100));
+  header.dispatchEvent(pe("pointermove", 160, 140));
+  header.dispatchEvent(pe("pointerup", 160, 140));
+  header.click();
+  const after = saved().rigs.find((r) => r.spec.name === "starter").layout["lead-pod"];
+  assert.deepEqual(after, { x: before.x + 60, y: before.y + 40 });
+  assert.equal($(".pod.selected"), null, "drag does not select");
+
+  // 12. YAML tab shows the spec.
+  $("#tab-yaml").click();
+  const yaml = $("#panel pre").textContent;
+  assert.match(yaml, /name: starter/);
+  assert.match(yaml, /from: lead-pod.lead/);
+  [...$$("#panel button")].find((b) => b.textContent === "Download").click();
+  $("#tab-details").click();
+
+  // 13. Rig settings: rename to an existing name is refused.
+  $("#canvas").click();
+  await setField("rig-name", "factory");
+  assert.match(toast(), /already called factory/);
+  await setField("rig-name", "my-starter");
+  assert.equal($("#rig-title").textContent, "my-starter");
+
+  // 14. New, duplicate, delete, restore examples.
+  $("#new-rig").click();
+  await tick();
+  assert.equal($("#rig-title").textContent, "new-rig");
+  assert.equal($("#problem-badge").textContent, "1 problem");
+  $("#duplicate-rig").click();
+  assert.equal($("#rig-title").textContent, "new-rig-copy");
+  $("#delete-rig").click();
+  assert.ok(!saved().rigs.some((r) => r.spec.name === "new-rig-copy"));
+  $("#restore-examples").click();
+  assert.ok(saved().rigs.some((r) => r.spec.name === "starter"), "starter example comes back next to my-starter");
+  assert.match(toast(), /Added 1 example rig/);
+
+  // 15. Delete a member with the inspector button, then a pod with Delete.
+  const names = () => $$("#rig-list button").map((b) => b.childNodes[0].textContent);
+  $$("#rig-list button")[names().indexOf("my-starter")].click();
+  member("dev.review").click();
+  [...$$("#panel button")].find((b) => b.textContent === "Delete member").click();
+  assert.equal(member("dev.review"), undefined);
+  $('.pod[data-pod="lead-pod"] .pod-header').click();
+  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+  assert.equal($$(".pod").length, 1);
+  assert.deepEqual(savedRig("my-starter").edges, []);
+
+  // 16. Reload: everything persists and the last rig reopens.
+  const storageCopy = {};
+  for (let i = 0; i < w.localStorage.length; i++) {
+    const k = w.localStorage.key(i);
+    storageCopy[k] = w.localStorage.getItem(k);
+  }
+  w.close();
+  w = await load(storageCopy);
+  assert.equal(w.document.querySelector("#rig-title").textContent, "my-starter");
+  assert.equal(w.document.querySelectorAll(".member").length, 1);
+  assert.equal(w.document.querySelector(".member .member-name").textContent, "Builder");
+
+  // 17. Corrupted storage recovers to examples with a warning.
+  w.close();
+  w = await load({ [KEY]: "{oops" });
+  assert.match(w.document.querySelector("#storage-status").textContent, /could not be read/);
+  assert.equal(w.document.querySelectorAll("#rig-list button").length, 6);
+  w.close();
+
+  // jsdom cannot follow the Download link; that is jsdom, not the app.
+  const real = errors.filter((e) => e !== "Not implemented: navigation (except hash changes)");
+  assert.deepEqual(real, [], "no script errors");
+});
