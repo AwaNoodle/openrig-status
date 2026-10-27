@@ -219,6 +219,20 @@ test("editing journey: view, edit, create, delete and reload rigs", async () => 
   assert.equal($$(".pod").length, 1);
   assert.deepEqual(savedRig("my-starter").edges, []);
 
+  // Recheck finding A: deleting the pod a link is being drawn from used to
+  // crash every later redraw.
+  $$("#rig-list button")[names().indexOf("starter")].click();
+  member("dev.build").querySelector(".port").click();
+  [...$$("#panel li")].find((li) => li.textContent.startsWith("Project (dev)")).click();
+  [...$$("#panel button")].find((b) => b.textContent === "Delete pod").click();
+  assert.equal($$(".pod").length, 0);
+  assert.equal($("#canvas").classList.contains("linking"), false, "linking ends with its pod");
+  assert.deepEqual(errors.filter((e) => !e.startsWith("Not implemented: navigation")), [], "no crash");
+  $("#tab-yaml").click();
+  assert.match($("#panel pre").textContent, /pods: \[\]/);
+  $("#tab-details").click();
+  $$("#rig-list button")[names().indexOf("my-starter")].click();
+
   // Review finding 4: a change saved by another tab shows up here and is
   // kept when this tab saves its own change.
   const other = saved();

@@ -25,7 +25,7 @@
   // OpenRig file paths (culture_file, startup files) must be relative and
   // must not climb out with "..".
   function isSafeRelativePath(path) {
-    if (typeof path !== "string" || path === "" || path.startsWith("/") || path.startsWith("~")) return false;
+    if (typeof path !== "string" || path === "" || path.startsWith("/")) return false;
     return !path.split("/").includes("..");
   }
   const ok = (rig) => ({ rig, error: null });

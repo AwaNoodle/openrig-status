@@ -940,6 +940,11 @@
 
   // Drops a selection whose target no longer exists.
   function checkSelection() {
+    // A link being drawn ends when its member goes away (deleted, renamed,
+    // or changed in another tab).
+    if (state.linkFrom !== null && (!state.rig || !M.findMember(state.rig, state.linkFrom))) {
+      state.linkFrom = null;
+    }
     const sel = state.selected;
     if (!sel || !state.rig) return;
     const exists =

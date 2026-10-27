@@ -242,3 +242,8 @@ test("an empty pod is a hint, not a refusal (review finding 3)", () => {
   assert.deepEqual(M.rigHints(rig), ["Pod dev has no members yet"]);
   assert.deepEqual(M.rigHints(must(M.addMember(rig, "dev", { id: "a" }))), []);
 });
+
+test("culture_file accepts the same ~/ form OpenRig accepts (recheck note B)", () => {
+  const rig = must(M.addMember(M.createRig("r"), "dev", { id: "build" }));
+  assert.equal(M.updateRigInfo(rig, { culture_file: "~/x.md" }).error, null);
+});
