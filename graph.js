@@ -69,8 +69,34 @@
     return { ...graph, links: graph.links.filter((l) => l.id !== id) };
   }
 
+  // Picks a position for a new agent: the first spot, scanning top-left to
+  // bottom-right, that keeps a gap from every existing agent. When the canvas
+  // is full it falls back to a cascade that still stays inside the canvas.
+  function findFreeSlot(graph, { width, height, nodeW, nodeH, margin = 40, gap = 20, step = 20 }) {
+    const maxX = Math.max(0, width - nodeW);
+    const maxY = Math.max(0, height - nodeH);
+    const isFree = (x, y) =>
+      graph.agents.every(
+        (a) =>
+          x + nodeW + gap <= a.x ||
+          a.x + nodeW + gap <= x ||
+          y + nodeH + gap <= a.y ||
+          a.y + nodeH + gap <= y
+      );
+
+    for (let y = margin; y <= maxY; y += step) {
+      for (let x = margin; x <= maxX; x += step) {
+        if (isFree(x, y)) return { x, y };
+      }
+    }
+
+    const offset = (graph.agents.length * step) % Math.max(1, Math.min(maxX, maxY) + 1);
+    return { x: Math.min(maxX, offset), y: Math.min(maxY, offset) };
+  }
+
   const api = {
     AGENT_TYPES,
+    findFreeSlot,
     createGraph,
     findAgent,
     addAgent,

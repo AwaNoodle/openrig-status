@@ -82,14 +82,12 @@
   }
 
   function nextSlot() {
-    const index = state.graph.agents.length;
-    const width = el.canvas.clientWidth || 800;
-    const height = el.canvas.clientHeight || 600;
-    const cols = Math.max(1, Math.floor((width - 40) / 220));
-    const rows = Math.max(1, Math.floor((height - 40) / 110));
-    const col = index % cols;
-    const row = Math.floor(index / cols) % rows;
-    return { x: 40 + col * 220, y: 40 + row * 110 };
+    return G.findFreeSlot(state.graph, {
+      width: el.canvas.clientWidth || 800,
+      height: el.canvas.clientHeight || 600,
+      nodeW: NODE_W,
+      nodeH: NODE_H,
+    });
   }
 
   // ---------- actions ----------
@@ -114,6 +112,7 @@
   function cancelLinking() {
     if (state.linkFrom === null) return;
     state.linkFrom = null;
+    showToast("Linking cancelled");
     render();
   }
 
@@ -297,7 +296,10 @@
       const li = document.createElement("li");
       li.textContent = linkLabel(link);
       li.classList.toggle("selected", isSelected("link", link.id));
-      li.addEventListener("click", () => select("link", link.id));
+      li.addEventListener("click", () => {
+        state.linkFrom = null;
+        select("link", link.id);
+      });
       el.linkList.append(li);
     }
   }

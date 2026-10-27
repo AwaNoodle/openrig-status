@@ -94,3 +94,56 @@ test("moveAgent updates only that agent's position", () => {
   assert.deepEqual(G.findAgent(moved, ids[1]), { ...G.findAgent(g, ids[1]), x: 120, y: 80 });
   assert.deepEqual(G.findAgent(moved, ids[0]), G.findAgent(g, ids[0]));
 });
+
+const SLOT = { width: 840, height: 600, nodeW: 168, nodeH: 60 };
+
+function overlaps(a, b) {
+  return a.x < b.x + SLOT.nodeW && b.x < a.x + SLOT.nodeW && a.y < b.y + SLOT.nodeH && b.y < a.y + SLOT.nodeH;
+}
+
+function seeded() {
+  let g = G.createGraph();
+  for (const [type, x, y] of [
+    ["Planner", 60, 80],
+    ["Coder", 320, 40],
+    ["Reviewer", 320, 180],
+    ["Tester", 580, 110],
+  ]) {
+    g = G.addAgent(g, { type, x, y }).graph;
+  }
+  return g;
+}
+
+test("findFreeSlot uses the top-left slot on an empty canvas", () => {
+  assert.deepEqual(G.findFreeSlot(G.createGraph(), SLOT), { x: 40, y: 40 });
+});
+
+test("findFreeSlot does not overlap the seeded agents (review finding 2)", () => {
+  const g = seeded();
+  const slot = G.findFreeSlot(g, SLOT);
+  for (const agent of g.agents) {
+    assert.equal(overlaps(slot, agent), false, `slot ${JSON.stringify(slot)} overlaps ${agent.name}`);
+  }
+});
+
+test("repeated adds never overlap each other or existing agents while space remains", () => {
+  let g = seeded();
+  for (let i = 0; i < 6; i++) {
+    const slot = G.findFreeSlot(g, SLOT);
+    for (const agent of g.agents) {
+      assert.equal(overlaps(slot, agent), false, `add ${i} at ${JSON.stringify(slot)} overlaps ${agent.name}`);
+    }
+    g = G.addAgent(g, { type: "Coder", ...slot }).graph;
+  }
+});
+
+test("findFreeSlot stays inside the canvas when no free slot is left", () => {
+  let g = G.createGraph();
+  const tiny = { ...SLOT, width: 300, height: 200 };
+  for (let i = 0; i < 10; i++) {
+    const slot = G.findFreeSlot(g, tiny);
+    assert.ok(slot.x >= 0 && slot.x + tiny.nodeW <= tiny.width, `x out of bounds: ${slot.x}`);
+    assert.ok(slot.y >= 0 && slot.y + tiny.nodeH <= tiny.height, `y out of bounds: ${slot.y}`);
+    g = G.addAgent(g, { type: "Coder", ...slot }).graph;
+  }
+});

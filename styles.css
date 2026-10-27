@@ -180,15 +180,21 @@ button.danger {
 
 .link-group:hover .link {
   stroke: var(--accent);
+  marker-end: url(#arrow-active);
 }
 
 .link-group.selected .link {
   stroke: var(--accent);
   stroke-width: 3;
+  marker-end: url(#arrow-active);
 }
 
 .arrow-head {
   fill: #8a93a6;
+}
+
+.arrow-head.active {
+  fill: var(--accent);
 }
 
 .pending-link {
