@@ -132,14 +132,21 @@ test("editing journey: view, edit, create, delete and reload rigs", async () => 
   // 9. Add a pod and a member, link across pods.
   $("#add-pod").click();
   assert.equal($$(".pod").length, 2);
-  assert.equal($("#problem-badge").textContent, "1 problem", "empty pod is flagged");
+  // An empty pod is accepted by OpenRig, so it is a note, not a problem.
+  assert.equal($("#problem-badge").textContent, "Valid spec");
+  assert.match($("#problems").textContent, /Accepted, but probably unfinished:.*has no members yet/);
   await setField("pod-label", "Orchestration");
-  await setField("pod-id", "orch");
-  assert.ok($('.pod[data-pod="orch"]'));
+  // Review finding 1: an id with spaces used to break the canvas.
+  await setField("pod-id", " orch ");
+  assert.ok($('.pod[data-pod="orch"]'), "trimmed pod is drawn");
+  assert.equal($('#panel [data-key="pod-id"]').value, "orch", "pod stays selected under its trimmed id");
+  assert.ok(saved().rigs.find((r) => r.spec.name === "starter").layout.orch, "layout uses the trimmed id");
   [...$$("#panel button")].find((b) => b.textContent === "Add member").click();
   await tick();
-  await setField("member-id", "lead");
+  await setField("member-id", "lead ");
+  assert.equal($('#panel [data-key="member-id"]').value, "lead", "member stays selected under its trimmed id");
   assert.equal($("#problem-badge").textContent, "Valid spec");
+  assert.equal($("#problems").hidden, true);
   member("orch.lead").querySelector(".port").click();
   member("dev.impl").click();
   assert.deepEqual(savedRig("starter").edges, [{ kind: "can_observe", from: "orch.lead", to: "dev.impl" }]);
@@ -183,12 +190,16 @@ test("editing journey: view, edit, create, delete and reload rigs", async () => 
   assert.match(toast(), /already called factory/);
   await setField("rig-name", "my-starter");
   assert.equal($("#rig-title").textContent, "my-starter");
+  // Review finding 2: OpenRig refuses culture files outside the rig folder.
+  await setField("rig-culture", "../outside.md");
+  assert.match(toast(), /relative path/);
+  assert.equal(savedRig("my-starter").culture_file, "CULTURE.md");
 
   // 14. New, duplicate, delete, restore examples.
   $("#new-rig").click();
   await tick();
   assert.equal($("#rig-title").textContent, "new-rig");
-  assert.equal($("#problem-badge").textContent, "1 problem");
+  assert.equal($("#problem-badge").textContent, "Valid spec");
   $("#duplicate-rig").click();
   assert.equal($("#rig-title").textContent, "new-rig-copy");
   $("#delete-rig").click();
@@ -207,6 +218,21 @@ test("editing journey: view, edit, create, delete and reload rigs", async () => 
   d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
   assert.equal($$(".pod").length, 1);
   assert.deepEqual(savedRig("my-starter").edges, []);
+
+  // Review finding 4: a change saved by another tab shows up here and is
+  // kept when this tab saves its own change.
+  const other = saved();
+  const mine = other.rigs.find((r) => r.spec.name === "my-starter");
+  mine.spec.summary = "edited in another tab";
+  other.rigs.push({ ...other.rigs[0], id: "other-tab", spec: { ...other.rigs[0].spec, name: "from-other-tab" } });
+  w.localStorage.setItem(KEY, JSON.stringify(other));
+  w.dispatchEvent(new w.StorageEvent("storage", { key: KEY }));
+  assert.ok(names().includes("from-other-tab"), "list shows the other tab's rig");
+  $("#canvas").click();
+  assert.equal($('#panel [data-key="rig-summary"]').value, "edited in another tab");
+  await setField("rig-culture", "culture/CULTURE.md");
+  assert.ok(saved().rigs.some((r) => r.spec.name === "from-other-tab"), "this tab's save keeps the other tab's rig");
+  assert.equal(savedRig("my-starter").summary, "edited in another tab");
 
   // 16. Reload: everything persists and the last rig reopens.
   const storageCopy = {};

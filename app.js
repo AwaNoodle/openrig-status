@@ -267,11 +267,12 @@
     if (!M.findPod(state.rig, podId)) return;
     const result = M.updatePod(state.rig, podId, patch);
     if (result.error) return apply(result);
+    // The model trims ids, so use the id it returns, not the raw input.
     let layout = state.layout;
-    if (patch.id && patch.id !== podId) {
-      layout = { ...state.layout, [patch.id]: state.layout[podId] };
+    if (result.id !== podId) {
+      layout = { ...state.layout, [result.id]: state.layout[podId] };
       delete layout[podId];
-      if (isSelected("pod", podId)) state.selected = { kind: "pod", id: patch.id };
+      if (isSelected("pod", podId)) state.selected = { kind: "pod", id: result.id };
     }
     commit(result.rig, layout);
   }
@@ -304,8 +305,8 @@
     const result = M.updateMember(state.rig, qualified, patch);
     if (result.error) return apply(result);
     // Move the selection before redrawing, or the redraw drops the old id.
-    if (patch.id && isSelected("member", qualified)) {
-      state.selected = { kind: "member", id: M.qualify(M.splitQualified(qualified).podId, String(patch.id).trim()) };
+    if (isSelected("member", qualified)) {
+      state.selected = { kind: "member", id: M.qualify(M.splitQualified(qualified).podId, result.id) };
     }
     commit(result.rig);
   }
@@ -897,12 +898,20 @@
     el.tabDetails.setAttribute("aria-selected", String(state.tab === "details"));
     el.tabYaml.setAttribute("aria-selected", String(state.tab === "yaml"));
 
-    el.problems.hidden = !(state.rig && problems.length);
+    const hints = state.rig ? M.rigHints(state.rig) : [];
+    el.problems.hidden = !(state.rig && (problems.length || hints.length));
+    el.problems.className = "problems" + (problems.length ? "" : " hints");
     el.problems.replaceChildren();
     if (state.rig && problems.length) {
       el.problems.append(
         h("strong", { text: "OpenRig would refuse this spec:" }),
         h("ul", {}, problems.map((p) => h("li", { text: p })))
+      );
+    }
+    if (state.rig && hints.length) {
+      el.problems.append(
+        h("strong", { text: "Accepted, but probably unfinished:" }),
+        h("ul", {}, hints.map((p) => h("li", { text: p })))
       );
     }
 
@@ -1014,6 +1023,23 @@
       event.preventDefault();
       deleteSelected();
     }
+  });
+
+  // Another tab changed the saved rigs: reload the list and the open rig.
+  window.addEventListener("storage", (event) => {
+    if (event.key !== window.RigStorage.STORAGE_KEY || state.drag) return;
+    store.refresh();
+    if (!state.recordId) return render();
+    const record = store.get(state.recordId);
+    if (!record) {
+      showToast("This rig was deleted in another tab");
+      const first = store.list()[0];
+      openRig(first ? first.id : null);
+      return;
+    }
+    state.rig = record.spec;
+    state.layout = L.completeLayout(record.spec, record.layout, canvasWidth());
+    render();
   });
 
   el.newRig.addEventListener("click", newRig);

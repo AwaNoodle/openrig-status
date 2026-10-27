@@ -488,6 +488,12 @@ textarea {
   font-size: 13px;
 }
 
+.problems.hints {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
 .problems ul {
   margin: 4px 0 0;
   padding-left: 18px;

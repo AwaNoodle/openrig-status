@@ -1,6 +1,7 @@
 // Example rigs, copied from the specs that ship with @openrig/cli
-// (daemon/specs/rigs). agent_ref paths are kept exactly as shipped, so they
-// are relative to those spec folders.
+// (daemon/specs/rigs). Content matches the shipped YAML; folded summaries
+// lose only their trailing newline. agent_ref paths are kept exactly as
+// shipped, so they are relative to those spec folders.
 (function (root) {
   "use strict";
 
@@ -154,15 +155,26 @@
       version: "0.2",
       name: "kernel",
       summary:
-        "Library preview of OpenRig's own always-on team: the advisor pilots user intent, the operator runs " +
-        "OpenRig itself, and the queue worker classifies stream-to-queue work. Dual-runtime variant.",
+        "Library preview of the default dual-runtime template, not the running kernel. " +
+        "Automatic first boot selects the Claude-only, Codex-only or dual-runtime variant " +
+        "from available authenticated runtimes. Check the current seats with " +
+        "`rig ps --nodes --rig kernel`; the managed rig's spec shows its selected topology. " +
+        "Class-of-one always-on rig: advisor pilots user intent, operator runs " +
+        "OpenRig itself, queue worker classifies stream-to-queue substrate. " +
+        "Auto-boots on first rig daemon start (V0.3.1 slice 05). On " +
+        "subsequent daemon-restarts the rig record persists in SQLite and the " +
+        "daemon's kernel-boot path short-circuits already-managed without " +
+        "re-creating the rig. Member tmux sessions survive daemon-restart-only; " +
+        "a HOST reboot drops tmux and the reconciler marks sessions detached, " +
+        "at which point the operator pod owns the agent-restart workflow " +
+        "through the current operator workflow. Dual-runtime variant; Claude Code + " +
+        "Codex both authenticated.",
       culture_file: "culture/CULTURE.md",
       pods: [
         {
           id: "advisor",
           label: "Advisor",
           members: [{ id: "lead", agent_ref: "local:agents/advisor/lead", runtime: "claude-code", profile: "default", cwd: "." }],
-          edges: [],
         },
         {
           id: "operator",
@@ -188,7 +200,6 @@
           id: "queue",
           label: "Queue",
           members: [{ id: "worker", agent_ref: "local:agents/queue/worker", runtime: "codex", profile: "default", cwd: "." }],
-          edges: [],
         },
       ],
       edges: [

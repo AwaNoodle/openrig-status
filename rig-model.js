@@ -21,6 +21,13 @@
   const OPTIONAL_MEMBER_FIELDS = ["label", "model", "restore_policy"];
 
   const clone = (value) => JSON.parse(JSON.stringify(value));
+
+  // OpenRig file paths (culture_file, startup files) must be relative and
+  // must not climb out with "..".
+  function isSafeRelativePath(path) {
+    if (typeof path !== "string" || path === "" || path.startsWith("/") || path.startsWith("~")) return false;
+    return !path.split("/").includes("..");
+  }
   const ok = (rig) => ({ rig, error: null });
 
   function createRig(name) {
@@ -95,6 +102,9 @@
     for (const field of ["summary", "culture_file"]) {
       if (field in patch) {
         const value = String(patch[field]).trim();
+        if (field === "culture_file" && value !== "" && !isSafeRelativePath(value)) {
+          return { rig, error: "Culture file must be a relative path inside the rig folder (no .. and not absolute)" };
+        }
         if (value === "") delete next[field];
         else next[field] = value;
       }
@@ -148,8 +158,9 @@
       if (summary === "") delete target.summary;
       else target.summary = summary;
     }
-    if ("id" in patch && patch.id !== podId) {
-      const newId = String(patch.id).trim();
+    const newPodId = "id" in patch ? String(patch.id).trim() : podId;
+    if (newPodId !== podId) {
+      const newId = newPodId;
       const error = checkSeatId(newId, "Pod");
       if (error) return { rig, error };
       if (findPod(rig, newId)) return { rig, error: `A pod called ${newId} already exists` };
@@ -157,7 +168,7 @@
       const rename = (q) => (splitQualified(q).podId === podId ? qualify(newId, splitQualified(q).memberId) : q);
       next.edges = (next.edges || []).map((e) => ({ ...e, from: rename(e.from), to: rename(e.to) }));
     }
-    return ok(next);
+    return { rig: next, error: null, id: newPodId };
   }
 
   function removePod(rig, podId) {
@@ -231,8 +242,9 @@
         if (member.profile === TERMINAL.profile) member.profile = "default";
       }
     }
-    if ("id" in patch && patch.id !== memberId) {
-      const newId = String(patch.id).trim();
+    const newMemberId = "id" in patch ? String(patch.id).trim() : memberId;
+    if (newMemberId !== memberId) {
+      const newId = newMemberId;
       const error = checkSeatId(newId, "Member");
       if (error) return { rig, error };
       if (pod.members.some((m) => m.id === newId)) return { rig, error: `${podId} already has a member called ${newId}` };
@@ -252,7 +264,7 @@
     }
     const index = pod.members.indexOf(member);
     pod.members[index] = orderMember(member);
-    return ok(next);
+    return { rig: next, error: null, id: newMemberId };
   }
 
   function removeMember(rig, qualified) {
@@ -348,11 +360,30 @@
     return null;
   }
 
+  function checkStartupPaths(startup, where, problems) {
+    for (const file of (startup && startup.files) || []) {
+      if (!isSafeRelativePath(file.path)) {
+        problems.push(`${where}: startup file path ${file.path} must be a relative path without ..`);
+      }
+    }
+  }
+
+  // Things OpenRig accepts but that are probably unfinished.
+  function rigHints(rig) {
+    return (rig.pods || [])
+      .filter((p) => Array.isArray(p.members) && p.members.length === 0)
+      .map((p) => `Pod ${p.id} has no members yet`);
+  }
+
   function validateRig(rig) {
     const problems = [];
     if (!rig.version || typeof rig.version !== "string") problems.push("version is required");
     if (!rig.name || !RIG_NAME.test(rig.name)) problems.push("Rig name is missing or uses characters OpenRig does not allow");
     if (!Array.isArray(rig.pods) || rig.pods.length === 0) problems.push("A rig needs at least one pod");
+    if ("culture_file" in rig && !isSafeRelativePath(rig.culture_file)) {
+      problems.push(`culture_file ${rig.culture_file} must be a relative path without ..`);
+    }
+    checkStartupPaths(rig.startup, "Rig", problems);
 
     const podIds = new Set();
     for (const pod of rig.pods || []) {
@@ -360,7 +391,8 @@
       if (podIds.has(pod.id)) problems.push(`Pod id ${pod.id} is used twice`);
       podIds.add(pod.id);
       if (!pod.label) problems.push(`Pod ${pod.id} needs a label`);
-      if (!pod.members || pod.members.length === 0) problems.push(`Pod ${pod.id} has no members`);
+      if (!Array.isArray(pod.members)) problems.push(`Pod ${pod.id} needs a members list`);
+      checkStartupPaths(pod.startup, `Pod ${pod.id}`, problems);
 
       const memberIds = new Set();
       for (const m of pod.members || []) {
@@ -389,6 +421,7 @@
         if (m.restore_policy && !RESTORE_POLICIES.includes(m.restore_policy)) {
           problems.push(`${where} has unknown restore_policy ${m.restore_policy}`);
         }
+        checkStartupPaths(m.startup, where, problems);
       }
       for (const e of pod.edges || []) {
         if (!EDGE_KINDS.includes(e.kind)) problems.push(`Pod ${pod.id} has an edge of unknown kind ${e.kind}`);
@@ -433,6 +466,7 @@
     updateEdgeKind,
     findLaunchCycle,
     validateRig,
+    rigHints,
   };
 
   if (typeof module !== "undefined" && module.exports) {

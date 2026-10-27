@@ -25,11 +25,11 @@ test("every example rig passes validation", () => {
   }
 });
 
-test("a new rig has one empty pod and is flagged until it has a member", () => {
+test("a new rig has one empty pod, which OpenRig accepts", () => {
   const rig = M.createRig("my-rig");
   assert.equal(rig.version, "0.2");
-  assert.deepEqual(M.validateRig(rig), ["Pod dev has no members"]);
-  assert.deepEqual(M.validateRig(must(M.addMember(rig, "dev", { id: "build" }))), []);
+  assert.deepEqual(rig.pods.map((p) => [p.id, p.members.length]), [["dev", 0]]);
+  assert.deepEqual(M.validateRig(rig), []);
 });
 
 test("addMember fills the required fields, and the terminal triple for terminal members", () => {
@@ -203,4 +203,42 @@ test("validateRig catches hand-edited problems", () => {
 test("uniqueId appends a number when the id is taken", () => {
   assert.equal(M.uniqueId("member", []), "member");
   assert.equal(M.uniqueId("member", ["member", "member-2"]), "member-3");
+});
+
+test("ids are trimmed before the clash check, and the final id is returned (review findings 1, 5)", () => {
+  let rig = twoPodRig();
+  const pod = M.updatePod(rig, "dev", { id: " ops " });
+  assert.equal(pod.error, null);
+  assert.equal(pod.id, "ops");
+  assert.ok(M.findPod(pod.rig, "ops"));
+  const same = M.updatePod(rig, "dev", { id: "dev " });
+  assert.equal(same.error, null, "whitespace-only change is not a clash");
+  assert.equal(same.id, "dev");
+  const member = M.updateMember(rig, "dev.build", { id: "build " });
+  assert.equal(member.error, null);
+  assert.equal(member.id, "build");
+  assert.equal(M.updateMember(rig, "dev.build", { id: " impl" }).id, "impl");
+});
+
+test("culture_file must be a safe relative path (review finding 2)", () => {
+  const rig = must(M.addMember(M.createRig("r"), "dev", { id: "build" }));
+  for (const bad of ["../outside.md", "docs/../../x.md", "/etc/CULTURE.md"]) {
+    assert.match(M.updateRigInfo(rig, { culture_file: bad }).error, /relative path/, bad);
+    assert.ok(M.validateRig({ ...rig, culture_file: bad }).some((p) => /culture_file/.test(p)), bad);
+  }
+  assert.equal(M.updateRigInfo(rig, { culture_file: "culture/CULTURE.md" }).error, null);
+  assert.equal(M.updateRigInfo(rig, { culture_file: "notes..md" }).error, null, "dots inside a name are fine");
+});
+
+test("startup file paths are checked as safe relative paths", () => {
+  const rig = example("starter");
+  rig.pods[0].members[0].startup.files[0].path = "../guidance.md";
+  assert.deepEqual(M.validateRig(rig), ["dev.build: startup file path ../guidance.md must be a relative path without .."]);
+});
+
+test("an empty pod is a hint, not a refusal (review finding 3)", () => {
+  const rig = M.createRig("r");
+  assert.deepEqual(M.validateRig(rig), []);
+  assert.deepEqual(M.rigHints(rig), ["Pod dev has no members yet"]);
+  assert.deepEqual(M.rigHints(must(M.addMember(rig, "dev", { id: "a" }))), []);
 });

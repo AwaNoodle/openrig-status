@@ -56,7 +56,7 @@ test("unreadable saved data is backed up and replaced with the examples", () => 
   const storage = memoryStorage({ [STORAGE_KEY]: "{not json" });
   const store = makeStore(storage);
   assert.equal(store.status.recovered, true);
-  assert.equal(storage.data[BACKUP_KEY], "{not json");
+  assert.equal(storage.data[`${BACKUP_KEY}.T`], "{not json");
   assert.deepEqual(store.list().map((r) => r.spec.name), ["one", "two"]);
 });
 
@@ -108,4 +108,41 @@ test("nameTaken ignores the record being renamed", () => {
   const store = makeStore(memoryStorage());
   assert.equal(store.nameTaken("one", "id2"), true);
   assert.equal(store.nameTaken("one", "id1"), false);
+});
+
+test("two tabs sharing storage do not delete each other's work (review finding 4)", () => {
+  const storage = memoryStorage();
+  const tabA = makeStore(storage);
+  let n = 100;
+  const tabB = createStore({ storage, examples: EXAMPLES, now: () => "T", makeId: () => `b${++n}` });
+  const made = tabA.create({ ...EXAMPLES[0], name: "made-in-tab-a" });
+  tabB.save("id1", { layout: { p: { x: 5, y: 5 } } });
+  tabB.create({ ...EXAMPLES[0], name: "made-in-tab-b" });
+  tabA.remove("id2");
+  const names = JSON.parse(storage.data[STORAGE_KEY]).rigs.map((r) => r.spec.name);
+  assert.deepEqual(names, ["one", "made-in-tab-a", "made-in-tab-b"]);
+  assert.deepEqual(makeStore(storage).get("id1").layout, { p: { x: 5, y: 5 } });
+  assert.ok(tabB.get(made.id), "tab B sees tab A's rig after its own write");
+  tabB.refresh();
+  assert.equal(tabB.get("id2"), null, "refresh picks up tab A's delete");
+});
+
+test("saving a rig another tab deleted puts it back instead of losing the edit", () => {
+  const storage = memoryStorage();
+  const tabA = makeStore(storage);
+  const tabB = createStore({ storage, examples: EXAMPLES, now: () => "T", makeId: () => "x" });
+  tabA.remove("id1");
+  tabB.save("id1", { spec: { ...EXAMPLES[0], summary: "kept" } });
+  assert.equal(makeStore(storage).get("id1").spec.summary, "kept");
+});
+
+test("each recovery keeps its own backup", () => {
+  let clock = 0;
+  const storage = memoryStorage({ [STORAGE_KEY]: "{first" });
+  const opts = { storage, examples: EXAMPLES, now: () => `T${++clock}` };
+  createStore(opts);
+  storage.data[STORAGE_KEY] = "{second";
+  createStore(opts);
+  const backups = Object.keys(storage.data).filter((k) => k.startsWith(BACKUP_KEY)).map((k) => storage.data[k]);
+  assert.deepEqual(backups.sort(), ["{first", "{second"]);
 });
