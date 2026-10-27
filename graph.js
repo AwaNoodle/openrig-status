@@ -1,0 +1,88 @@
+// Pure graph logic for the agent linker. Every function returns a new graph
+// and leaves its input untouched. Loads as a browser global (AgentGraph) and
+// as a CommonJS module for the Node tests.
+(function (root) {
+  "use strict";
+
+  const AGENT_TYPES = ["Planner", "Researcher", "Coder", "Reviewer", "Tester"];
+
+  function createGraph() {
+    return { agents: [], links: [], nextId: 1, typeCounts: {} };
+  }
+
+  function findAgent(graph, id) {
+    return graph.agents.find((a) => a.id === id) || null;
+  }
+
+  function addAgent(graph, { type, x, y }) {
+    if (!AGENT_TYPES.includes(type)) {
+      throw new Error(`Unknown agent type: ${type}`);
+    }
+    const count = (graph.typeCounts[type] || 0) + 1;
+    const agent = { id: `a${graph.nextId}`, type, name: `${type} ${count}`, x, y };
+    return {
+      graph: {
+        ...graph,
+        agents: [...graph.agents, agent],
+        nextId: graph.nextId + 1,
+        typeCounts: { ...graph.typeCounts, [type]: count },
+      },
+      agent,
+    };
+  }
+
+  function moveAgent(graph, id, x, y) {
+    return {
+      ...graph,
+      agents: graph.agents.map((a) => (a.id === id ? { ...a, x, y } : a)),
+    };
+  }
+
+  function removeAgent(graph, id) {
+    return {
+      ...graph,
+      agents: graph.agents.filter((a) => a.id !== id),
+      links: graph.links.filter((l) => l.from !== id && l.to !== id),
+    };
+  }
+
+  function linkId(from, to) {
+    return `${from}->${to}`;
+  }
+
+  // Returns { graph, link, error }. On error the original graph comes back unchanged.
+  function addLink(graph, from, to) {
+    const fail = (error) => ({ graph, link: null, error });
+    const source = findAgent(graph, from);
+    const target = findAgent(graph, to);
+    if (!source || !target) return fail("Agent not found");
+    if (from === to) return fail("An agent cannot link to itself");
+    const id = linkId(from, to);
+    if (graph.links.some((l) => l.id === id)) {
+      return fail(`${source.name} is already linked to ${target.name}`);
+    }
+    const link = { id, from, to };
+    return { graph: { ...graph, links: [...graph.links, link] }, link, error: null };
+  }
+
+  function removeLink(graph, id) {
+    return { ...graph, links: graph.links.filter((l) => l.id !== id) };
+  }
+
+  const api = {
+    AGENT_TYPES,
+    createGraph,
+    findAgent,
+    addAgent,
+    moveAgent,
+    removeAgent,
+    addLink,
+    removeLink,
+  };
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  } else {
+    root.AgentGraph = api;
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this);

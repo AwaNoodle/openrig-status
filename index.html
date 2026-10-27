@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent Linker</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>Agent Linker</h1>
+      <p class="hint">
+        Add agents from the left. Drag to move. Click an agent's <span class="port-sample"></span> port,
+        then click another agent to link them. Click a link or agent to select it, then press Delete.
+      </p>
+    </header>
+
+    <main class="layout">
+      <aside class="palette" aria-label="Agent palette">
+        <h2>Add agent</h2>
+        <div id="palette-buttons" class="palette-buttons"></div>
+        <button id="clear-btn" class="secondary" type="button">Clear canvas</button>
+      </aside>
+
+      <section id="canvas" class="canvas" aria-label="Agent canvas">
+        <svg id="links" class="links" aria-hidden="false">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" class="arrow-head" />
+            </marker>
+          </defs>
+          <g id="link-layer"></g>
+          <path id="pending-link" class="pending-link" d="" />
+        </svg>
+        <div id="nodes"></div>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      </section>
+
+      <aside class="inspector" aria-label="Details">
+        <h2>Selection</h2>
+        <div id="selection" class="selection">Nothing selected.</div>
+        <h2>Links <span id="link-count" class="count">0</span></h2>
+        <ul id="link-list" class="link-list"></ul>
+      </aside>
+    </main>
+
+    <script src="graph.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
