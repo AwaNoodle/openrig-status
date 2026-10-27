@@ -147,3 +147,42 @@ test("findFreeSlot stays inside the canvas when no free slot is left", () => {
     g = G.addAgent(g, { type: "Coder", ...slot }).graph;
   }
 });
+
+test("renameAgent changes the name and trims whitespace", () => {
+  const { g, ids } = withAgents("Planner", "Coder");
+  const res = G.renameAgent(g, ids[1], "  Backend dev  ");
+  assert.equal(res.error, null);
+  assert.equal(G.findAgent(res.graph, ids[1]).name, "Backend dev");
+  assert.equal(G.findAgent(res.graph, ids[0]).name, "Planner 1");
+  assert.equal(G.findAgent(g, ids[1]).name, "Coder 1", "input graph is not mutated");
+});
+
+test("renameAgent refuses empty, too long and duplicate names", () => {
+  const { g, ids } = withAgents("Planner", "Coder");
+  for (const [name, pattern] of [
+    ["   ", /empty/],
+    ["x".repeat(G.MAX_NAME_LENGTH + 1), /characters or fewer/],
+    ["planner 1", /already/],
+  ]) {
+    const res = G.renameAgent(g, ids[1], name);
+    assert.match(res.error, pattern, `name ${JSON.stringify(name)}`);
+    assert.equal(res.graph, g);
+  }
+});
+
+test("renameAgent allows keeping the same name or changing its case", () => {
+  const { g, ids } = withAgents("Coder");
+  assert.equal(G.renameAgent(g, ids[0], "Coder 1").error, null);
+  assert.equal(G.findAgent(G.renameAgent(g, ids[0], "coder 1").graph, ids[0]).name, "coder 1");
+});
+
+test("renameAgent reports a missing agent", () => {
+  assert.match(G.renameAgent(G.createGraph(), "nope", "X").error, /not found/);
+});
+
+test("renamed agents keep their links", () => {
+  let { g, ids } = withAgents("Planner", "Coder");
+  g = G.addLink(g, ids[0], ids[1]).graph;
+  g = G.renameAgent(g, ids[0], "Lead").graph;
+  assert.deepEqual(g.links, [{ id: "a1->a2", from: "a1", to: "a2" }]);
+});

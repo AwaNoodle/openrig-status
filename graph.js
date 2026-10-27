@@ -5,6 +5,7 @@
   "use strict";
 
   const AGENT_TYPES = ["Planner", "Researcher", "Coder", "Reviewer", "Tester"];
+  const MAX_NAME_LENGTH = 40;
 
   function createGraph() {
     return { agents: [], links: [], nextId: 1, typeCounts: {} };
@@ -28,6 +29,22 @@
         typeCounts: { ...graph.typeCounts, [type]: count },
       },
       agent,
+    };
+  }
+
+  // Returns { graph, error }. On error the original graph comes back unchanged.
+  // Names are trimmed and must be unique, ignoring case.
+  function renameAgent(graph, id, rawName) {
+    const fail = (error) => ({ graph, error });
+    if (!findAgent(graph, id)) return fail("Agent not found");
+    const name = String(rawName).trim();
+    if (name === "") return fail("Name cannot be empty");
+    if (name.length > MAX_NAME_LENGTH) return fail(`Name must be ${MAX_NAME_LENGTH} characters or fewer`);
+    const taken = graph.agents.some((a) => a.id !== id && a.name.toLowerCase() === name.toLowerCase());
+    if (taken) return fail(`Another agent is already called ${name}`);
+    return {
+      graph: { ...graph, agents: graph.agents.map((a) => (a.id === id ? { ...a, name } : a)) },
+      error: null,
     };
   }
 
@@ -96,7 +113,9 @@
 
   const api = {
     AGENT_TYPES,
+    MAX_NAME_LENGTH,
     findFreeSlot,
+    renameAgent,
     createGraph,
     findAgent,
     addAgent,

@@ -244,6 +244,25 @@ button.danger {
 .agent-name {
   font-weight: 600;
   font-size: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rename-input {
+  width: 100%;
+  font: inherit;
+  padding: 0 4px;
+  margin: -1px 0 0 -5px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  outline: none;
+  cursor: text;
+}
+
+.rename-btn {
+  margin-top: 10px;
+  margin-right: 6px;
 }
 
 .agent-type {

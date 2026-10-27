@@ -35,6 +35,7 @@
     selected: null, // { kind: "agent" | "link", id }
     linkFrom: null, // agent id while a link is being drawn
     drag: null,
+    editing: null, // agent id whose name is being edited
   };
 
   const nodeEls = new Map();
@@ -137,6 +138,57 @@
     render();
   }
 
+  // Swaps the agent's name for a text box. Enter or clicking away saves,
+  // Esc cancels. A refused name keeps the box open on Enter and reverts on blur.
+  function startRename(agentId) {
+    if (state.editing !== null) return;
+    const agent = G.findAgent(state.graph, agentId);
+    const nameEl = nodeEls.get(agentId).querySelector(".agent-name");
+    state.linkFrom = null;
+    state.selected = { kind: "agent", id: agentId };
+    state.editing = agentId;
+    render();
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "rename-input";
+    input.value = agent.name;
+    input.maxLength = G.MAX_NAME_LENGTH;
+    input.setAttribute("aria-label", `Rename ${agent.name}`);
+    nameEl.replaceChildren(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = (commit, keepOpenOnError) => {
+      if (finished) return;
+      if (commit) {
+        const result = G.renameAgent(state.graph, agentId, input.value);
+        if (result.error) {
+          showToast(result.error);
+          if (keepOpenOnError) return;
+        } else if (G.findAgent(result.graph, agentId).name !== agent.name) {
+          state.graph = result.graph;
+          showToast(`Renamed to ${G.findAgent(state.graph, agentId).name}`);
+        }
+      }
+      finished = true;
+      state.editing = null;
+      render();
+    };
+
+    input.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Enter") finish(true, true);
+      else if (event.key === "Escape") finish(false);
+    });
+    input.addEventListener("blur", () => finish(true, false));
+    // Clicks inside the box must not start a drag or select/link agents.
+    for (const type of ["pointerdown", "pointerup", "click", "dblclick"]) {
+      input.addEventListener(type, (event) => event.stopPropagation());
+    }
+  }
+
   function select(kind, id) {
     state.selected = { kind, id };
     render();
@@ -176,6 +228,10 @@
     node.addEventListener("pointermove", onNodePointerMove);
     node.addEventListener("pointerup", onNodePointerUp);
     node.addEventListener("pointercancel", onNodePointerCancel);
+    node.addEventListener("dblclick", (event) => {
+      if (event.target.closest(".port, .rename-input")) return;
+      startRename(agent.id);
+    });
     port.addEventListener("pointerdown", (event) => event.stopPropagation());
     port.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -207,6 +263,10 @@
       }
       node.style.left = `${agent.x}px`;
       node.style.top = `${agent.y}px`;
+      if (state.editing !== agent.id) {
+        node.querySelector(".agent-name").textContent = agent.name;
+      }
+      node.querySelector(".port").setAttribute("aria-label", `Link from ${agent.name}`);
       node.classList.toggle("selected", isSelected("agent", agent.id));
       node.classList.toggle("link-source", state.linkFrom === agent.id);
     }
@@ -277,7 +337,12 @@
       appendLine(el.selection, agent.name, agent.type);
       appendLine(el.selection, "Sends to", outgoing.map((l) => name(l.to)).join(", ") || "nobody");
       appendLine(el.selection, "Receives from", incoming.map((l) => name(l.from)).join(", ") || "nobody");
-      el.selection.append(deleteButton("Delete agent"));
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "rename-btn";
+      rename.textContent = "Rename";
+      rename.addEventListener("click", () => startRename(agent.id));
+      el.selection.append(rename, deleteButton("Delete agent"));
     } else {
       const link = state.graph.links.find((l) => l.id === sel.id);
       appendLine(el.selection, "Link", linkLabel(link));
@@ -407,6 +472,8 @@
   });
 
   document.addEventListener("keydown", (event) => {
+    // Typing in a field (the rename box) must never delete or deselect agents.
+    if (event.target instanceof Element && event.target.closest("input, textarea")) return;
     if (event.key === "Escape") {
       if (state.linkFrom !== null) {
         cancelLinking();
