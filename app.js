@@ -275,7 +275,9 @@
   function copyFolderRig() {
     if (!state.folderView || state.folderView.shapeError) return;
     const names = rigNames();
-    const name = names.includes(state.rig.name) ? M.uniqueId(`${state.rig.name}-copy`, names) : state.rig.name;
+    const own = state.rig.name;
+    const usable = typeof own === "string" && !M.updateRigInfo(M.createRig("x"), { name: own }).error;
+    const name = !usable ? M.uniqueId("imported-rig", names) : names.includes(own) ? M.uniqueId(`${own}-copy`, names) : own;
     const copy = store.create({ ...state.rig, name }, state.layout);
     openRig(copy.id);
     showToast(`Saved an editable copy as ${name} in this browser`);
@@ -1108,7 +1110,15 @@
     checkSelection();
     // A folder file that cannot be drawn is not validated either.
     const drawable = state.rig && !(state.folderView && state.folderView.shapeError);
-    const problems = drawable ? M.validateRig(state.rig) : [];
+    let problems = [];
+    try {
+      problems = drawable ? M.validateRig(state.rig) : [];
+    } catch (err) {
+      // Safety net for folder files: show why instead of freezing the page.
+      if (!state.folderView) throw err;
+      state.folderView.shapeError = `the editor could not read it (${err.message})`;
+      state.layout = {};
+    }
     renderSidebar();
     renderToolbar(problems);
     if (state.drag) {
@@ -1237,7 +1247,12 @@
       state.folders
         .flatMap((f) => f.rigs.map((r) => ({ folderId: f.id, path: r.path })))
         .find((r) => folderKey(r.folderId, r.path) === last);
-    if (reopen) openFolderRig(reopen.folderId, reopen.path);
-    else render();
+    try {
+      if (reopen) openFolderRig(reopen.folderId, reopen.path);
+      else render();
+    } catch (err) {
+      console.error(err);
+      openRig(firstStored);
+    }
   });
 })();

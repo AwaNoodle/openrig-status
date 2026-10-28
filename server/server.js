@@ -27,6 +27,17 @@ const SECURITY_HEADERS = {
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
 };
 
+// Only answer requests addressed to this machine by name. A web page that
+// points its own domain at 127.0.0.1 (DNS rebinding) sends its domain in Host
+// and is refused, so it cannot read the mounted specs.
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function isLocalHost(header) {
+  if (typeof header !== "string" || header === "") return false;
+  const match = /^(\[[^\]]+\]|[^:]+)(?::\d+)?$/.exec(header.toLowerCase());
+  return Boolean(match) && LOCAL_HOSTS.has(match[1]);
+}
+
 function send(res, status, type, body, extra = {}) {
   res.writeHead(status, { "Content-Type": type, ...SECURITY_HEADERS, ...extra });
   res.end(body);
@@ -34,6 +45,9 @@ function send(res, status, type, body, extra = {}) {
 
 function createServer({ appDir, folders, limits }) {
   return http.createServer(async (req, res) => {
+    if (!isLocalHost(req.headers.host)) {
+      return send(res, 421, "text/plain; charset=utf-8", "Open the editor at http://127.0.0.1 or http://localhost");
+    }
     const method = req.method || "GET";
     if (method !== "GET" && method !== "HEAD") {
       return send(res, 405, "text/plain; charset=utf-8", "Method not allowed", { Allow: "GET, HEAD" });

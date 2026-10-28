@@ -291,6 +291,8 @@ test("rigs from mounted folders are listed and open view-only", async () => {
         rigs: [
           { path: "launch/factory/rig.yaml", spec: factory },
           { path: "odd/rig.yaml", spec: { name: "odd", pods: [{ id: "p" }] } },
+          { path: "typo/rig.yaml", spec: { version: "0.2", name: "typo", pods: [{ id: "p", label: "P", members: [{ id: "a", agent_ref: 123, profile: "default", runtime: "codex", cwd: ".", startup: { files: [null] } }] }] } },
+          { path: "nameless/rig.yaml", spec: { version: "0.2", pods: [{ id: "p", label: "P", members: [] }] } },
           { path: "dangling/rig.yaml", spec: { version: "0.2", name: "dangling", pods: [{ id: "p", label: "P", members: [{ id: "a", agent_ref: "local:a", profile: "default", runtime: "codex", cwd: "." }], edges: [{ kind: "delegates_to", from: "a", to: "ghost" }] }] } },
         ],
         errors: [{ path: "broken/rig.yaml", error: "YAML error: bad indentation" }],
@@ -353,6 +355,20 @@ test("rigs from mounted folders are listed and open view-only", async () => {
   assert.match($("#empty").textContent, /Pod p has no members list/);
   $("#tab-yaml").click();
   $("#tab-details").click();
+
+  // Docker review finding 1: typed-wrong values are listed, not a frozen page.
+  folderButton("typo/rig.yaml").click();
+  assert.equal($("#rig-title").textContent, "typo (view only)");
+  assert.equal($$(".member").length, 1);
+  assert.match($("#problems").textContent, /agent_ref must be text/);
+  assert.match($("#problems").textContent, /each startup file needs a path/);
+  $$(".member")[0].click();
+  assert.equal($('#panel [data-key="member-id"]').value, "a");
+
+  // Docker review finding 4: copying a file with no name gives the copy one.
+  folderButton("nameless/rig.yaml").click();
+  [...$$("#panel button")].find((b) => b.textContent === "Make an editable copy").click();
+  assert.equal($("#rig-title").textContent, "imported-rig");
 
   // Make an editable copy: factory already exists in the browser, so the copy is renamed.
   folderButton("launch/factory/rig.yaml").click();

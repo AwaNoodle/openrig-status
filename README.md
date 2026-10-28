@@ -6,10 +6,11 @@ or edit your own rigs in the browser.
 ## Run in Docker
 
 ```sh
+mkdir -p ~/.openrig/specs   # first time only, if it does not exist yet
 docker compose up -d --build
 ```
 
-Then open http://127.0.0.1:8080. Stop it with `docker compose down`.
+Then open http://127.0.0.1:8080 (or http://localhost:8080; other host names are refused). Stop it with `docker compose down`.
 
 Two folders are mounted **read-only** and listed in the sidebar:
 

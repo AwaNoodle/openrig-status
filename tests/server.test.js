@@ -134,3 +134,32 @@ test("server refuses anything outside the app file list", async () => {
     assert.deepEqual(await (await fetch(`${base}/api/health`)).json(), { ok: true });
   });
 });
+
+test("server refuses requests for other host names (DNS rebinding, Docker review finding 2)", async () => {
+  const http = require("http");
+  await withServer([], async (base) => {
+    const port = new URL(base).port;
+    const get = (host) =>
+      new Promise((resolve, reject) => {
+        http.get({ host: "127.0.0.1", port, path: "/api/rigs", headers: { Host: host } }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        }).on("error", reject);
+      });
+    assert.equal(await get(`127.0.0.1:${port}`), 200);
+    assert.equal(await get(`localhost:${port}`), 200);
+    assert.equal(await get(`[::1]:${port}`), 200);
+    assert.equal(await get("localhost"), 200);
+    assert.equal(await get(`evil.example:${port}`), 421);
+    assert.equal(await get("127.0.0.1.evil.example"), 421);
+    // Node's client fills in an empty Host, so send a request with none by hand.
+    const noHost = await new Promise((resolve) => {
+      const socket = require("net").connect(Number(port), "127.0.0.1", () => socket.write("GET /api/rigs HTTP/1.0\r\n\r\n"));
+      socket.once("data", (data) => {
+        socket.end();
+        resolve(data.toString().split("\r\n")[0]);
+      });
+    });
+    assert.equal(noHost, "HTTP/1.1 421 Misdirected Request");
+  });
+});

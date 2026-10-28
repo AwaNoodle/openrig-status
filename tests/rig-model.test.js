@@ -257,3 +257,28 @@ test("shapeProblem accepts every example and names what stops a file being drawn
   assert.equal(M.shapeProblem({ pods: [{ id: "p", members: [], edges: {} }] }), "Pod p edges is not a list");
   assert.equal(M.shapeProblem({ pods: [], edges: [{ kind: "delegates_to" }] }), "A cross-pod edge is missing from or to");
 });
+
+test("validateRig reports wrongly typed fields instead of throwing (Docker review finding 1)", () => {
+  const base = () => example("starter");
+  const cases = [
+    [(r) => (r.pods[0].members[0].agent_ref = 123), /dev.build.*agent_ref/],
+    [(r) => (r.pods[0].members[0].agent_ref = ["a"]), /dev.build.*agent_ref/],
+    [(r) => (r.pods[0].members[0].startup = { files: { path: "x" } }), /dev.build.*startup files/],
+    [(r) => (r.pods[0].members[0].startup = { files: [null] }), /dev.build.*startup file/],
+    [(r) => (r.pods[0].members[0].cwd = 7), /dev.build.*cwd/],
+    [(r) => (r.pods[0].members[0].restore_policy = 1), /restore_policy/],
+    [(r) => (r.pods[0].label = 5), /Pod dev needs a label/],
+    [(r) => (r.pods[0].edges = [{ kind: 3, from: "build", to: "review" }]), /unknown kind/],
+    [(r) => (r.startup = "files"), /Rig.*startup/],
+    [(r) => (r.culture_file = 9), /culture_file/],
+    [(r) => (r.name = 4), /Rig name/],
+  ];
+  for (const [mutate, pattern] of cases) {
+    const rig = base();
+    mutate(rig);
+    let problems;
+    assert.doesNotThrow(() => (problems = M.validateRig(rig)), String(mutate));
+    assert.ok(problems.some((p) => pattern.test(p)), `${mutate}: ${JSON.stringify(problems)}`);
+    assert.doesNotThrow(() => M.rigHints(rig));
+  }
+});

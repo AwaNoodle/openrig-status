@@ -360,9 +360,23 @@
     return null;
   }
 
+  const isText = (v) => typeof v === "string" && v !== "";
+
   function checkStartupPaths(startup, where, problems) {
-    for (const file of (startup && startup.files) || []) {
-      if (!isSafeRelativePath(file.path)) {
+    if (startup === undefined) return;
+    if (startup === null || typeof startup !== "object" || Array.isArray(startup)) {
+      problems.push(`${where}: startup must be a mapping`);
+      return;
+    }
+    if (startup.files === undefined) return;
+    if (!Array.isArray(startup.files)) {
+      problems.push(`${where}: startup files must be a list`);
+      return;
+    }
+    for (const file of startup.files) {
+      if (file === null || typeof file !== "object" || !isText(file.path)) {
+        problems.push(`${where}: each startup file needs a path`);
+      } else if (!isSafeRelativePath(file.path)) {
         problems.push(`${where}: startup file path ${file.path} must be a relative path without ..`);
       }
     }
@@ -395,10 +409,14 @@
       .map((p) => `Pod ${p.id} has no members yet`);
   }
 
+  // Never throws: rigs read from files can hold any value, and each wrong
+  // one becomes a problem in the list.
   function validateRig(rig) {
+    const shape = shapeProblem(rig);
+    if (shape) return [shape];
     const problems = [];
-    if (!rig.version || typeof rig.version !== "string") problems.push("version is required");
-    if (!rig.name || !RIG_NAME.test(rig.name)) problems.push("Rig name is missing or uses characters OpenRig does not allow");
+    if (!isText(rig.version)) problems.push("version is required");
+    if (!isText(rig.name) || !RIG_NAME.test(rig.name)) problems.push("Rig name is missing or uses characters OpenRig does not allow");
     if (!Array.isArray(rig.pods) || rig.pods.length === 0) problems.push("A rig needs at least one pod");
     if ("culture_file" in rig && !isSafeRelativePath(rig.culture_file)) {
       problems.push(`culture_file ${rig.culture_file} must be a relative path without ..`);
@@ -410,7 +428,7 @@
       if (!SEAT_ID.test(pod.id || "")) problems.push(`Pod id "${pod.id}" is not valid`);
       if (podIds.has(pod.id)) problems.push(`Pod id ${pod.id} is used twice`);
       podIds.add(pod.id);
-      if (!pod.label) problems.push(`Pod ${pod.id} needs a label`);
+      if (!isText(pod.label)) problems.push(`Pod ${pod.id} needs a label`);
       if (!Array.isArray(pod.members)) problems.push(`Pod ${pod.id} needs a members list`);
       checkStartupPaths(pod.startup, `Pod ${pod.id}`, problems);
 
@@ -421,14 +439,15 @@
         if (memberIds.has(m.id)) problems.push(`Member id ${where} is used twice`);
         memberIds.add(m.id);
         for (const field of ["agent_ref", "profile", "runtime", "cwd"]) {
-          if (!m[field]) problems.push(`${where} is missing ${field}`);
+          if (m[field] === undefined || m[field] === null || m[field] === "") problems.push(`${where} is missing ${field}`);
+          else if (typeof m[field] !== "string") problems.push(`${where}: ${field} must be text`);
         }
         if (m.runtime && !RUNTIMES.includes(m.runtime)) problems.push(`${where} has unknown runtime ${m.runtime}`);
         const terminalParts = [m.runtime === "terminal", m.agent_ref === "builtin:terminal", m.profile === "none"];
         if (terminalParts.some(Boolean) && !terminalParts.every(Boolean)) {
           problems.push(`${where}: terminal members need runtime terminal, agent_ref builtin:terminal and profile none together`);
         }
-        if (m.agent_ref && m.agent_ref !== "builtin:terminal") {
+        if (isText(m.agent_ref) && m.agent_ref !== "builtin:terminal") {
           if (m.agent_ref.startsWith("local:")) {
             const path = m.agent_ref.slice("local:".length);
             if (path === "" || path.startsWith("/")) problems.push(`${where}: local: agent_ref must be a relative path`);
@@ -438,7 +457,7 @@
             problems.push(`${where}: agent_ref must start with local: or path:`);
           }
         }
-        if (m.restore_policy && !RESTORE_POLICIES.includes(m.restore_policy)) {
+        if (m.restore_policy !== undefined && !RESTORE_POLICIES.includes(m.restore_policy)) {
           problems.push(`${where} has unknown restore_policy ${m.restore_policy}`);
         }
         checkStartupPaths(m.startup, where, problems);
