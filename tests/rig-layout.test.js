@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const L = require("../rig-layout.js");
-const { EXAMPLE_RIGS } = require("../rig-examples.js");
+const { EXAMPLE_RIGS } = require("./fixtures/example-rigs.js");
 
 function rects(rig, layout) {
   return rig.pods.map((p) => ({ id: p.id, x: layout[p.id].x, y: layout[p.id].y, ...L.podSize(p) }));

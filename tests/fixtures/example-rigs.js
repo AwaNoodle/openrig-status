@@ -1,5 +1,5 @@
 // Example rigs, copied from the specs that ship with @openrig/cli
-// (daemon/specs/rigs). Content matches the shipped YAML; folded summaries
+// (daemon/specs/rigs), used as test fixtures. Content matches the shipped YAML; folded summaries
 // lose only their trailing newline. agent_ref paths are kept exactly as
 // shipped, so they are relative to those spec folders.
 (function (root) {

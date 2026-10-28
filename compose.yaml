@@ -1,6 +1,7 @@
-# Runs the rig editor at http://127.0.0.1:8080 with two OpenRig folders
-# mounted read-only. Override the folders or port with environment
-# variables, e.g. OPENRIG_BUILTIN_RIGS_DIR="$(npm root -g)/@openrig/cli/daemon/specs/rigs".
+# Runs the OpenRig install viewer at http://127.0.0.1:8080. It reads the
+# running rigs from the local OpenRig daemon and the rig definitions from two
+# folders mounted read-only. Override with environment variables, e.g.
+# OPENRIG_BUILTIN_RIGS_DIR="$(npm root -g)/@openrig/cli/daemon/specs/rigs".
 services:
   rig-editor:
     build: .
@@ -8,6 +9,9 @@ services:
     ports:
       - "127.0.0.1:${RIG_EDITOR_PORT:-8080}:8080"
     environment:
+      # The daemon listens on the host's loopback; the server resolves this
+      # name to the host's IP and addresses the daemon by IP, which it accepts.
+      OPENRIG_DAEMON_URL: ${OPENRIG_DAEMON_URL:-http://host.docker.internal:7433}
       RIG_FOLDERS: >-
         [{"id":"library","label":"Spec library","path":"/rigs/library"},
         {"id":"builtin","label":"Built-in rigs","path":"/rigs/builtin"}]
@@ -26,6 +30,8 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

@@ -1,14 +1,17 @@
-// Rig editor UI. Spec rules live in rig-model.js, YAML in rig-yaml.js,
-// geometry in rig-layout.js and saving in rig-storage.js; this file only
-// draws and handles interaction.
+// OpenRig install viewer. Shows the rigs the local daemon is running (with
+// seat status) and the rig definitions in the mounted spec folders, as read
+// from server/server.js. Read-only: nothing here changes a rig.
+// Spec rules live in rig-model.js, YAML in rig-yaml.js, geometry in
+// rig-layout.js and status labels in rig-status.js.
 (function () {
   "use strict";
 
   const M = window.RigModel;
   const Y = window.RigYaml;
   const L = window.RigLayout;
+  const S = window.RigStatus;
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const LAST_RIG_KEY = "openrig-rig-editor.v1.last";
+  const LAST_VIEW_KEY = "openrig-install-viewer.v1.last";
   const DRAG_THRESHOLD = 3;
 
   const KINDS = {
@@ -30,23 +33,17 @@
 
   const $ = (id) => document.getElementById(id);
   const el = {
-    rigList: $("rig-list"),
-    newRig: $("new-rig"),
-    duplicateRig: $("duplicate-rig"),
-    deleteRig: $("delete-rig"),
-    restoreExamples: $("restore-examples"),
-    storageStatus: $("storage-status"),
-    folderList: $("folder-list"),
+    refresh: $("refresh"),
+    readAt: $("read-at"),
+    runningList: $("running-list"),
+    definitionList: $("definition-list"),
     rigTitle: $("rig-title"),
-    problemBadge: $("problem-badge"),
-    addPod: $("add-pod"),
-    linkKind: $("link-kind"),
+    statusBadge: $("status-badge"),
     legend: $("legend"),
     canvas: $("canvas"),
     stage: $("stage"),
     markers: $("markers"),
     linkLayer: $("link-layer"),
-    pending: $("pending-link"),
     pods: $("pods"),
     empty: $("empty"),
     toast: $("toast"),
@@ -56,36 +53,22 @@
     panel: $("panel"),
   };
 
-  function safeLocalStorage() {
-    try {
-      return window.localStorage;
-    } catch (err) {
-      return null;
-    }
-  }
-
-  const storage = safeLocalStorage();
-  const store = window.RigStorage.createStore({ storage, examples: window.RigExamples.EXAMPLE_RIGS });
-
   const state = {
-    recordId: null,
-    rig: null,
+    install: null, // from /api/install: { daemon, readAt, rigs }
+    folders: [], // from /api/rigs
+    loadError: null,
+    loading: false,
+    // What is open: { kind: "running", rigId } or { kind: "definition", folderId, path }.
+    view: null,
+    rig: null, // the spec being drawn
+    nodes: new Map(), // logicalId -> seat, for running rigs
+    cannotDraw: null, // why the spec cannot be drawn
     layout: {},
     selected: null, // { kind: "pod" | "member" | "edge", id }
-    linkFrom: null, // qualified member id while drawing a link
-    linkKind: "delegates_to",
     tab: "details",
     drag: null,
     justDragged: false,
-    lastPoint: null,
-    // Rigs read from mounted folders (when served by server/server.js).
-    folders: [],
-    foldersError: null,
-    // Set while a folder rig is open; folder rigs are view-only.
-    folderView: null, // { folderId, path, label, shapeError }
   };
-
-  const readOnly = () => state.folderView !== null;
 
   let toastTimer = null;
 
@@ -120,20 +103,40 @@
     toastTimer = setTimeout(() => el.toast.classList.remove("visible"), 2600);
   }
 
-  function remember(id) {
+  function storage() {
     try {
-      if (storage) storage.setItem(LAST_RIG_KEY, id);
+      return window.localStorage;
     } catch (err) {
-      // Remembering the last rig is a convenience only.
+      return null;
+    }
+  }
+
+  // Remembering the open rig is a convenience only.
+  function remember(key) {
+    try {
+      const s = storage();
+      if (s) s.setItem(LAST_VIEW_KEY, key);
+    } catch (err) {
+      // ignore
     }
   }
 
   function recall() {
     try {
-      return storage ? storage.getItem(LAST_RIG_KEY) : null;
+      const s = storage();
+      return s ? s.getItem(LAST_VIEW_KEY) : null;
     } catch (err) {
       return null;
     }
+  }
+
+  const text = (value) => (typeof value === "string" ? value : value === undefined || value === null ? "" : String(value));
+  const viewKey = (view) => (view.kind === "running" ? `running:${view.rigId}` : `definition:${view.folderId}:${view.path}`);
+  const isRunning = () => state.view !== null && state.view.kind === "running";
+
+  function formatTime(iso) {
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? text(iso) : date.toLocaleTimeString();
   }
 
   function canvasWidth() {
@@ -156,267 +159,98 @@
     return state.selected !== null && state.selected.kind === kind && state.selected.id === id;
   }
 
-  function memberName(qualified) {
-    const member = M.findMember(state.rig, qualified);
-    return member && member.label ? `${member.label} (${qualified})` : qualified;
+  function seatFor(qualified) {
+    return state.nodes.get(qualified);
   }
 
-  // ---------- saving ----------
+  // ---------- loading ----------
 
-  function openRig(id) {
-    const record = id && store.get(id);
-    state.selected = null;
-    state.linkFrom = null;
-    state.folderView = null;
-    if (!record) {
-      state.recordId = null;
-      state.rig = null;
-      state.layout = {};
-      render();
-      return;
-    }
-    state.recordId = record.id;
-    state.rig = record.spec;
-    state.layout = L.completeLayout(record.spec, record.layout, canvasWidth());
-    if (JSON.stringify(state.layout) !== JSON.stringify(record.layout)) {
-      store.save(record.id, { layout: state.layout });
-    }
-    remember(record.id);
-    render();
-    el.canvas.scrollTo(0, 0);
-  }
-
-  function folderKey(folderId, path) {
-    return `folder:${folderId}:${path}`;
-  }
-
-  // Opens a rig from a mounted folder, view-only. Pod positions are laid
-  // out fresh and kept only while it is open.
-  function openFolderRig(folderId, path) {
-    const folder = state.folders.find((f) => f.id === folderId);
-    const entry = folder && folder.rigs.find((r) => r.path === path);
-    if (!entry) return;
-    state.selected = null;
-    state.linkFrom = null;
-    state.recordId = null;
-    const shapeError = M.shapeProblem(entry.spec);
-    state.folderView = { folderId, path, label: folder.label, shapeError };
-    state.rig = entry.spec;
-    state.layout = shapeError ? {} : L.completeLayout(entry.spec, {}, canvasWidth());
-    remember(folderKey(folderId, path));
-    render();
-    el.canvas.scrollTo(0, 0);
-  }
-
-  function loadFolders() {
-    // Opened as a file (no server) there are no folders to load.
-    if (!/^https?:$/.test(window.location.protocol) || typeof window.fetch !== "function") return Promise.resolve();
-    return window
-      .fetch("api/rigs", { cache: "no-store" })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        state.folders = Array.isArray(data.folders) ? data.folders : [];
-        state.foldersError = null;
-      })
-      .catch((err) => {
-        state.folders = [];
-        state.foldersError = `Could not load rigs from folders (${err.message})`;
-      });
-  }
-
-  function commit(rig, layout) {
-    if (readOnly()) return render();
-    state.rig = rig;
-    if (layout) state.layout = layout;
-    store.save(state.recordId, { spec: state.rig, layout: state.layout });
-    render();
-  }
-
-  // Applies a model result. On error, says why and redraws so forms show the
-  // saved values again.
-  function apply(result, then) {
-    if (result.error) {
-      showToast(result.error);
-      render();
-      return false;
-    }
-    commit(result.rig);
-    if (then) then();
-    return true;
-  }
-
-  // ---------- rig actions ----------
-
-  function rigNames() {
-    return store.list().map((r) => r.spec.name);
-  }
-
-  function newRig() {
-    const record = store.create(M.createRig(M.uniqueId("new-rig", rigNames())));
-    openRig(record.id);
-    showToast("New rig created. Add members to its pod, or add more pods.");
-    focusField("rig-name");
-  }
-
-  function duplicateRig() {
-    if (readOnly()) return copyFolderRig();
-    const record = state.recordId && store.get(state.recordId);
-    if (!record) return;
-    const spec = { ...record.spec, name: M.uniqueId(`${record.spec.name}-copy`, rigNames()) };
-    const copy = store.create(spec, record.layout);
-    openRig(copy.id);
-    showToast(`Created ${spec.name}`);
-  }
-
-  // Saves the open folder rig in the browser, where it can be edited.
-  function copyFolderRig() {
-    if (!state.folderView || state.folderView.shapeError) return;
-    const names = rigNames();
-    const own = state.rig.name;
-    const usable = typeof own === "string" && !M.updateRigInfo(M.createRig("x"), { name: own }).error;
-    const name = !usable ? M.uniqueId("imported-rig", names) : names.includes(own) ? M.uniqueId(`${own}-copy`, names) : own;
-    const copy = store.create({ ...state.rig, name }, state.layout);
-    openRig(copy.id);
-    showToast(`Saved an editable copy as ${name} in this browser`);
-  }
-
-  function deleteRig() {
-    if (!state.rig || readOnly()) return;
-    if (!window.confirm(`Delete the rig "${state.rig.name}" from this browser? This cannot be undone.`)) return;
-    store.remove(state.recordId);
-    const next = store.list()[0];
-    openRig(next ? next.id : null);
-  }
-
-  function restoreExamples() {
-    const added = store.restoreExamples();
-    showToast(added ? `Added ${added} example rig${added === 1 ? "" : "s"}` : "All example rigs are already in the list");
-    if (!state.rig) {
-      const first = store.list()[0];
-      if (first) openRig(first.id);
-    } else {
-      render();
-    }
-  }
-
-  function renameRig(name) {
-    const trimmed = String(name).trim();
-    if (store.nameTaken(trimmed, state.recordId)) {
-      showToast(`Another rig is already called ${trimmed}`);
-      render();
-      return;
-    }
-    apply(M.updateRigInfo(state.rig, { name: trimmed }));
-  }
-
-  // ---------- pod actions ----------
-
-  function addPod() {
-    if (!state.rig) return;
-    const id = M.uniqueId("pod", state.rig.pods.map((p) => p.id));
-    const result = M.addPod(state.rig, { id, label: "New pod" });
-    if (result.error) return showToast(result.error);
-    const taken = state.rig.pods.map((p) => ({ ...state.layout[p.id], ...L.podSize(p) }));
-    const slot = L.findFreeSlot(taken, L.podSize(M.findPod(result.rig, id)), { width: canvasWidth() });
-    state.selected = { kind: "pod", id };
-    state.tab = "details";
-    commit(result.rig, { ...state.layout, [id]: slot });
-    focusField("pod-label");
-  }
-
-  function updatePod(podId, patch) {
-    if (!M.findPod(state.rig, podId)) return;
-    const result = M.updatePod(state.rig, podId, patch);
-    if (result.error) return apply(result);
-    // The model trims ids, so use the id it returns, not the raw input.
-    let layout = state.layout;
-    if (result.id !== podId) {
-      layout = { ...state.layout, [result.id]: state.layout[podId] };
-      delete layout[podId];
-      if (isSelected("pod", podId)) state.selected = { kind: "pod", id: result.id };
-    }
-    commit(result.rig, layout);
-  }
-
-  function deletePod(podId) {
-    const pod = M.findPod(state.rig, podId);
-    if (!pod) return;
-    const what = pod.members.length ? ` and its ${pod.members.length} member${pod.members.length === 1 ? "" : "s"}` : "";
-    if (!window.confirm(`Delete pod ${pod.label} (${pod.id})${what}?`)) return;
-    const layout = { ...state.layout };
-    delete layout[podId];
-    state.selected = null;
-    commit(M.removePod(state.rig, podId), layout);
-  }
-
-  // ---------- member actions ----------
-
-  function addMember(podId) {
-    const pod = M.findPod(state.rig, podId);
-    const id = M.uniqueId("member", pod.members.map((m) => m.id));
-    apply(M.addMember(state.rig, podId, { id }), () => {
-      state.selected = { kind: "member", id: M.qualify(podId, id) };
-      render();
-      focusField("member-id");
+  function getJson(url) {
+    return window.fetch(url, { cache: "no-store" }).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
     });
   }
 
-  function updateMember(qualified, patch) {
-    if (!M.findMember(state.rig, qualified)) return;
-    const result = M.updateMember(state.rig, qualified, patch);
-    if (result.error) return apply(result);
-    // Move the selection before redrawing, or the redraw drops the old id.
-    if (isSelected("member", qualified)) {
-      state.selected = { kind: "member", id: M.qualify(M.splitQualified(qualified).podId, result.id) };
-    }
-    commit(result.rig);
-  }
-
-  function deleteMember(qualified) {
-    state.selected = null;
-    commit(M.removeMember(state.rig, qualified));
-  }
-
-  // ---------- link actions ----------
-
-  function startLinking(qualified) {
-    if (readOnly()) return;
-    state.linkFrom = qualified;
-    state.selected = null;
-    render();
-    showToast(`Adding a ${state.linkKind} link from ${qualified}: click the target member (Esc to cancel)`);
-  }
-
-  function cancelLinking() {
-    if (state.linkFrom === null) return;
-    state.linkFrom = null;
-    showToast("Linking cancelled");
-    render();
-  }
-
-  function completeLink(target) {
-    const from = state.linkFrom;
-    state.linkFrom = null;
-    const result = M.addEdge(state.rig, state.linkKind, from, target);
-    if (result.error) {
-      showToast(result.error);
+  function load() {
+    if (!/^https?:$/.test(window.location.protocol) || typeof window.fetch !== "function") {
+      state.loadError = "Open this page through its server (docker compose up, see README) to see the install.";
       render();
-      return;
+      return Promise.resolve();
     }
-    const key = M.listEdges(result.rig).find((e) => e.kind === state.linkKind && e.from === from && e.to === target).key;
-    state.selected = { kind: "edge", id: key };
-    state.tab = "details";
-    commit(result.rig);
-    showToast(`Added ${from} ${state.linkKind} ${target}`);
+    state.loading = true;
+    renderSidebar();
+    return Promise.all([getJson("api/install"), getJson("api/rigs")])
+      .then(([install, rigs]) => {
+        state.install = install;
+        state.folders = Array.isArray(rigs.folders) ? rigs.folders : [];
+        state.loadError = null;
+      })
+      .catch((err) => {
+        state.loadError = `Could not reach the viewer's server (${err.message}).`;
+      })
+      .finally(() => {
+        state.loading = false;
+        reopen();
+      });
   }
 
-  function onMemberActivate(qualified) {
-    if (state.linkFrom === qualified) cancelLinking();
-    else if (state.linkFrom !== null) completeLink(qualified);
-    else select("member", qualified);
+  function findRunning(rigId) {
+    return state.install && state.install.rigs.find((r) => r.rigId === rigId);
+  }
+
+  function findDefinition(folderId, path) {
+    const folder = state.folders.find((f) => f.id === folderId);
+    const entry = folder && folder.rigs.find((r) => r.path === path);
+    return entry ? { folder, entry } : null;
+  }
+
+  function allViews() {
+    const running = ((state.install && state.install.rigs) || []).map((r) => ({ kind: "running", rigId: r.rigId }));
+    const definitions = state.folders.flatMap((f) => f.rigs.map((r) => ({ kind: "definition", folderId: f.id, path: r.path })));
+    return [...running, ...definitions];
+  }
+
+  // After loading: keep the open rig if it still exists, else the last one
+  // opened, else the first running rig.
+  function reopen() {
+    const views = allViews();
+    const wanted = [state.view && viewKey(state.view), recall()].filter(Boolean);
+    const next = wanted.map((key) => views.find((v) => viewKey(v) === key)).find(Boolean) || views[0] || null;
+    const sameView = Boolean(next && state.view && viewKey(next) === viewKey(state.view));
+    try {
+      open(next, { keepLayout: sameView });
+    } catch (err) {
+      console.error(err);
+      state.view = null;
+      state.rig = null;
+      render();
+    }
+  }
+
+  function open(view, { keepLayout = false } = {}) {
+    if (!keepLayout) {
+      state.selected = null;
+      state.layout = {};
+    }
+    state.view = view;
+    state.rig = null;
+    state.nodes = new Map();
+    state.cannotDraw = null;
+    if (view && view.kind === "running") {
+      const rig = findRunning(view.rigId);
+      state.rig = rig.spec;
+      state.nodes = new Map(rig.nodes.filter((n) => typeof n.logicalId === "string").map((n) => [n.logicalId, n]));
+      state.cannotDraw = rig.specError || (rig.spec ? M.shapeProblem(rig.spec) : "OpenRig did not return a spec");
+    } else if (view) {
+      const { entry } = findDefinition(view.folderId, view.path);
+      state.rig = entry.spec;
+      state.cannotDraw = M.shapeProblem(entry.spec);
+    }
+    if (state.rig && !state.cannotDraw) state.layout = L.completeLayout(state.rig, state.layout, canvasWidth());
+    if (view) remember(viewKey(view));
+    render();
+    if (!keepLayout && typeof el.canvas.scrollTo === "function") el.canvas.scrollTo(0, 0);
   }
 
   function select(kind, id) {
@@ -430,121 +264,116 @@
     render();
   }
 
-  function deleteSelected() {
-    const sel = state.selected;
-    if (!sel || !state.rig || readOnly()) return;
-    if (sel.kind === "member") deleteMember(sel.id);
-    else if (sel.kind === "edge") {
-      state.selected = null;
-      commit(M.removeEdge(state.rig, sel.id));
-    } else if (sel.kind === "pod") deletePod(sel.id);
-  }
+  // ---------- rendering: sidebar ----------
 
-  // ---------- rendering: sidebar and toolbar ----------
+  function rigButton({ active, title, label, meta, tone, onclick }) {
+    return h(
+      "li",
+      {},
+      h(
+        "button",
+        { type: "button", class: active ? "active" : "", "aria-current": active ? "true" : null, title, onclick },
+        tone ? h("span", { class: `dot tone-${tone}`, "aria-hidden": "true" }) : null,
+        label,
+        h("span", { class: "rig-meta", text: meta })
+      )
+    );
+  }
 
   function renderSidebar() {
-    el.rigList.replaceChildren();
-    for (const record of store.list()) {
-      const members = record.spec.pods.reduce((n, p) => n + p.members.length, 0);
-      const pods = record.spec.pods.length;
-      el.rigList.append(
-        h(
-          "li",
-          {},
-          h(
-            "button",
-            {
-              type: "button",
-              class: record.id === state.recordId ? "active" : "",
-              "aria-current": record.id === state.recordId ? "true" : null,
-              onclick: () => openRig(record.id),
-            },
-            record.spec.name,
-            h("span", { class: "rig-meta", text: `${pods} pod${pods === 1 ? "" : "s"}, ${members} member${members === 1 ? "" : "s"}` })
-          )
-        )
+    el.refresh.disabled = state.loading;
+    el.refresh.textContent = state.loading ? "Refreshing…" : "Refresh";
+    el.runningList.replaceChildren();
+    el.definitionList.replaceChildren();
+    if (state.loadError) {
+      el.runningList.append(h("p", { class: "status-note warning", text: state.loadError }));
+      el.readAt.textContent = "";
+      return;
+    }
+    const install = state.install;
+    if (!install) {
+      el.readAt.textContent = "Loading…";
+      return;
+    }
+    el.readAt.textContent = `As of ${formatTime(install.readAt)}`;
+    if (!install.daemon.ok) {
+      el.runningList.append(h("p", { class: "status-note warning", text: install.daemon.error }));
+    } else if (install.rigs.length === 0) {
+      el.runningList.append(h("p", { class: "note", text: "OpenRig has no rigs." }));
+    }
+    const list = h("ul", { class: "rig-list" });
+    for (const rig of install.rigs) {
+      const status = S.rigStatus(rig);
+      const active = isRunning() && state.view.rigId === rig.rigId;
+      list.append(
+        rigButton({
+          active,
+          title: `${text(rig.name)}: ${status.label}`,
+          label: text(rig.name),
+          meta: `${status.label} · ${status.summary}`,
+          tone: status.tone,
+          onclick: () => open({ kind: "running", rigId: rig.rigId }),
+        })
       );
     }
-    el.duplicateRig.disabled = !state.rig || Boolean(state.folderView && state.folderView.shapeError);
-    el.duplicateRig.textContent = readOnly() ? "Copy" : "Duplicate";
-    el.duplicateRig.title = readOnly() ? "Save an editable copy in this browser" : "Duplicate this rig";
-    el.deleteRig.disabled = !state.rig || readOnly();
-    renderFolders();
+    el.runningList.append(list);
 
-    const { persistent, recovered } = store.status;
-    el.storageStatus.className = "storage-status" + (persistent && !recovered ? "" : " warning");
-    if (!persistent) {
-      el.storageStatus.textContent = "This browser is not letting the page save. Changes last until you close the tab.";
-    } else if (recovered) {
-      el.storageStatus.textContent =
-        "Saved rigs could not be read, so the examples were loaded. The old data is kept under a backup key.";
-    } else {
-      el.storageStatus.textContent = "Saved in this browser only.";
-    }
-  }
-
-  function renderFolders() {
-    el.folderList.replaceChildren();
-    if (state.foldersError) {
-      el.folderList.append(h("p", { class: "storage-status warning", text: state.foldersError }));
-    }
     for (const folder of state.folders) {
-      const section = h("section", { class: "folder" }, h("h2", { text: folder.label }));
-      if (folder.error) {
-        section.append(h("p", { class: "storage-status warning", text: folder.error }));
-      } else if (folder.rigs.length === 0 && folder.errors.length === 0) {
-        section.append(h("p", { class: "note", text: "No rig specs found." }));
-      }
-      const list = h("ul", { class: "rig-list" });
+      const section = h("section", { class: "folder" }, h("h3", { text: folder.label }));
+      if (folder.error) section.append(h("p", { class: "status-note warning", text: folder.error }));
+      else if (folder.rigs.length === 0 && folder.errors.length === 0) section.append(h("p", { class: "note", text: "No rig specs found." }));
+      const items = h("ul", { class: "rig-list" });
       for (const entry of folder.rigs) {
-        const active = state.folderView && state.folderView.folderId === folder.id && state.folderView.path === entry.path;
+        const active = state.view && state.view.kind === "definition" && state.view.folderId === folder.id && state.view.path === entry.path;
         const name = entry.spec && typeof entry.spec.name === "string" ? entry.spec.name : "(no name)";
-        list.append(
-          h(
-            "li",
-            {},
-            h(
-              "button",
-              {
-                type: "button",
-                class: active ? "active" : "",
-                "aria-current": active ? "true" : null,
-                title: entry.path,
-                onclick: () => openFolderRig(folder.id, entry.path),
-              },
-              name,
-              h("span", { class: "rig-meta", text: entry.path })
-            )
-          )
+        items.append(
+          rigButton({
+            active,
+            title: entry.path,
+            label: name,
+            meta: entry.path,
+            onclick: () => open({ kind: "definition", folderId: folder.id, path: entry.path }),
+          })
         );
       }
-      section.append(list);
+      section.append(items);
       if (folder.errors.length) {
         section.append(h("ul", { class: "folder-errors" }, folder.errors.map((e) => h("li", { text: `${e.path}: ${e.error}` }))));
       }
-      if (folder.truncated) {
-        section.append(h("p", { class: "note", text: "Stopped after the first 2000 YAML files." }));
-      }
-      el.folderList.append(section);
+      if (folder.truncated) section.append(h("p", { class: "note", text: "Stopped after the first 2000 YAML files." }));
+      el.definitionList.append(section);
     }
   }
 
+  // ---------- rendering: toolbar ----------
+
   function renderToolbar(problems) {
-    el.addPod.disabled = !state.rig || readOnly();
-    el.linkKind.disabled = readOnly();
-    el.rigTitle.textContent = state.rig ? `${typeof state.rig.name === "string" ? state.rig.name : "(no name)"}${readOnly() ? " (view only)" : ""}` : "No rig open";
-    if (!state.rig) {
-      el.problemBadge.textContent = "";
-      el.problemBadge.className = "badge";
-    } else if (state.folderView && state.folderView.shapeError) {
-      el.problemBadge.textContent = "Cannot draw";
-      el.problemBadge.className = "badge bad";
+    el.statusBadge.className = "badge";
+    el.statusBadge.textContent = "";
+    if (!state.view) {
+      el.rigTitle.textContent = state.loadError ? "" : "No rig open";
+      return;
+    }
+    const name = state.rig && typeof state.rig.name === "string" ? state.rig.name : "(no name)";
+    if (isRunning()) {
+      const rig = findRunning(state.view.rigId);
+      const status = S.rigStatus(rig);
+      el.rigTitle.textContent = `${text(rig.name)} · running rig`;
+      el.statusBadge.textContent = status.label;
+      el.statusBadge.className = `badge tone-${status.tone}`;
+      return;
+    }
+    const { folder } = findDefinition(state.view.folderId, state.view.path);
+    el.rigTitle.textContent = `${name} · definition in ${folder.label}`;
+    if (state.cannotDraw) {
+      el.statusBadge.textContent = "Cannot draw";
+      el.statusBadge.className = "badge tone-bad";
     } else if (problems.length === 0) {
-      el.problemBadge.textContent = "Valid spec";
-      el.problemBadge.className = "badge ok";
+      el.statusBadge.textContent = "Valid spec";
+      el.statusBadge.className = "badge tone-ok";
     } else {
-      el.problemBadge.textContent = `${problems.length} problem${problems.length === 1 ? "" : "s"}`;
-      el.problemBadge.className = "badge bad";
+      el.statusBadge.textContent = `${problems.length} problem${problems.length === 1 ? "" : "s"}`;
+      el.statusBadge.className = "badge tone-warn";
     }
   }
 
@@ -566,19 +395,25 @@
     }
   }
 
-  function renderCanvas() {
-    el.canvas.classList.toggle("linking", state.linkFrom !== null);
-    el.pods.replaceChildren();
-    if (!state.rig) {
-      el.empty.hidden = false;
-      el.empty.textContent = "No rig open. Create one or restore the examples on the left.";
-      el.linkLayer.replaceChildren();
-      return;
+  function renderLegend() {
+    el.legend.replaceChildren();
+    for (const [kind, style] of Object.entries(KINDS)) {
+      const sample = svg("svg", { width: "28", height: "10" });
+      const line = svg("line", { x1: "0", y1: "5", x2: "28", y2: "5", stroke: style.color, "stroke-width": "2" });
+      if (style.dash) line.setAttribute("stroke-dasharray", style.dash);
+      sample.append(line);
+      el.legend.append(h("span", { title: style.meaning }, sample, kind));
     }
-    if (state.folderView && state.folderView.shapeError) {
+  }
+
+  function renderCanvas() {
+    el.pods.replaceChildren();
+    el.linkLayer.replaceChildren();
+    if (!state.rig || state.cannotDraw) {
       el.empty.hidden = false;
-      el.empty.textContent = `This file cannot be drawn: ${state.folderView.shapeError}.`;
-      el.linkLayer.replaceChildren();
+      el.empty.textContent = state.cannotDraw
+        ? `This rig cannot be drawn: ${state.cannotDraw}.`
+        : state.loadError || (state.install ? "Nothing to show. Pick a rig on the left." : "Loading…");
       return;
     }
     el.empty.hidden = true;
@@ -594,26 +429,19 @@
     el.stage.style.width = `${maxX + 80}px`;
     el.stage.style.height = `${maxY + 80}px`;
     renderLinks();
-    renderPending();
   }
 
   function createPodEl(pod, pos, size) {
-    const node = h("div", {
-      class: "pod" + (isSelected("pod", pod.id) ? " selected" : ""),
-      "data-pod": pod.id,
-    });
+    const node = h("div", { class: "pod" + (isSelected("pod", pod.id) ? " selected" : ""), "data-pod": pod.id });
     node.style.left = `${pos.x}px`;
     node.style.top = `${pos.y}px`;
     node.style.width = `${size.w}px`;
     node.style.height = `${size.h}px`;
-    // Clicking the pod's empty area selects the pod.
     node.addEventListener("click", (event) => {
-      if (event.target !== node && !event.target.classList.contains("pod-empty")) return;
-      if (state.linkFrom !== null) cancelLinking();
-      else select("pod", pod.id);
+      if (event.target === node || event.target.classList.contains("pod-empty")) select("pod", pod.id);
     });
 
-    const header = h("div", { class: "pod-header", title: "Drag to move. Click to edit this pod." }, h("strong", { text: pod.label }), h("span", { class: "pod-id", text: pod.id }));
+    const header = h("div", { class: "pod-header", title: "Drag to move. Click for details." }, h("strong", { text: text(pod.label) || pod.id }), h("span", { class: "pod-id", text: pod.id }));
     header.addEventListener("pointerdown", (event) => onPodPointerDown(event, pod.id, node));
     header.addEventListener("pointermove", onPodPointerMove);
     header.addEventListener("pointerup", onPodPointerUp);
@@ -623,49 +451,29 @@
         state.justDragged = false;
         return;
       }
-      if (state.linkFrom !== null) cancelLinking();
-      else select("pod", pod.id);
+      select("pod", pod.id);
     });
     node.append(header);
 
-    if (pod.members.length === 0) {
-      node.append(h("div", { class: "pod-empty", text: "No members yet" }));
-    }
+    if (pod.members.length === 0) node.append(h("div", { class: "pod-empty", text: "No members" }));
     pod.members.forEach((member, index) => {
       const qualified = M.qualify(pod.id, member.id);
       const rect = L.memberRect(pos, index);
+      const status = isRunning() ? S.seatStatus(seatFor(qualified)) : null;
+      const sub = status ? status.label : `${text(member.runtime)}${member.model ? " · " + text(member.model) : ""}`;
       const memberEl = h(
         "div",
         {
-          class:
-            "member" + (isSelected("member", qualified) ? " selected" : "") + (state.linkFrom === qualified ? " link-source" : ""),
-          title: `${qualified} · ${member.runtime} · ${member.agent_ref}`,
+          class: "member" + (isSelected("member", qualified) ? " selected" : "") + (status ? ` tone-${status.tone}` : ""),
+          title: `${qualified} · ${text(member.runtime)}${status ? " · " + status.label : ""}`,
+          "data-member": qualified,
           onclick: (event) => {
             event.stopPropagation();
-            onMemberActivate(qualified);
-          },
-          ondblclick: (event) => {
-            if (event.target.closest(".port")) return;
             select("member", qualified);
-            focusField("member-id");
           },
         },
-        h("div", { class: "member-name", text: member.label || member.id }),
-        h("div", { class: "member-sub", text: `${member.label ? member.id + " · " : ""}${member.runtime}${member.model ? " · " + member.model : ""}` }),
-        readOnly()
-          ? null
-          : h("button", {
-          type: "button",
-          class: "port",
-          "aria-label": `Add a link from ${qualified}`,
-          title: "Click, then click another member to link",
-          onclick: (event) => {
-            event.stopPropagation();
-            if (state.linkFrom === qualified) cancelLinking();
-            else if (state.linkFrom !== null) completeLink(qualified);
-            else startLinking(qualified);
-          },
-        })
+        h("div", { class: "member-name", text: text(member.label) || member.id }),
+        h("div", { class: "member-sub" }, status ? h("span", { class: `dot tone-${status.tone}`, "aria-hidden": "true" }) : null, sub)
       );
       memberEl.style.setProperty("--runtime-color", RUNTIME_COLORS[member.runtime] || "#a0a7b4");
       memberEl.style.left = `${rect.x - pos.x}px`;
@@ -701,18 +509,14 @@
       c1 = { x: p1.x + dx, y: p1.y + offset };
       c2 = { x: p2.x - dx, y: p2.y + offset };
     }
-    const mid = {
-      x: (p1.x + 3 * c1.x + 3 * c2.x + p2.x) / 8,
-      y: (p1.y + 3 * c1.y + 3 * c2.y + p2.y) / 8,
-    };
+    const mid = { x: (p1.x + 3 * c1.x + 3 * c2.x + p2.x) / 8, y: (p1.y + 3 * c1.y + 3 * c2.y + p2.y) / 8 };
     return { d: `M ${p1.x} ${p1.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${p2.x} ${p2.y}`, mid };
   }
 
   function renderLinks() {
     el.linkLayer.replaceChildren();
-    if (!state.rig) return;
-    // Folder files can have links to members that do not exist; those are
-    // listed as problems and not drawn.
+    if (!state.rig || state.cannotDraw) return;
+    // Links to members that do not exist are listed as problems, not drawn.
     const edges = M.listEdges(state.rig).filter((e) => M.findMember(state.rig, e.from) && M.findMember(state.rig, e.to));
     const pairCount = new Map();
     const pairIndex = new Map();
@@ -732,273 +536,192 @@
       const hit = svg("path", { d: geo.d, class: "link-hit" });
       hit.addEventListener("click", (event) => {
         event.stopPropagation();
-        state.linkFrom = null;
         select("edge", e.key);
       });
-      const line = svg("path", {
-        d: geo.d,
-        class: "link",
-        stroke: style.color,
-        "marker-end": `url(#arrow-${e.kind})`,
-      });
+      const line = svg("path", { d: geo.d, class: "link", stroke: style.color });
+      if (KINDS[e.kind]) line.setAttribute("marker-end", `url(#arrow-${e.kind})`);
       if (style.dash) line.setAttribute("stroke-dasharray", style.dash);
       const title = svg("title");
-      title.textContent = `${e.from} ${e.kind} ${e.to}`;
+      title.textContent = `${e.from} ${text(e.kind)} ${e.to}`;
       group.append(hit, line, title);
       if (selected) {
         const label = svg("text", { x: geo.mid.x, y: geo.mid.y - 6, "text-anchor": "middle", class: "link-label", fill: style.color });
-        label.textContent = e.kind;
+        label.textContent = text(e.kind);
         group.append(label);
       }
       el.linkLayer.append(group);
     }
   }
 
-  function renderPending() {
-    if (state.linkFrom === null || !state.lastPoint || !state.rig) {
-      el.pending.setAttribute("d", "");
-      return;
-    }
-    const r = memberRectFor(state.linkFrom);
-    const p1 = { x: r.x + r.w, y: r.y + r.h / 2 };
-    const p2 = state.lastPoint;
-    const dx = Math.max(40, Math.abs(p2.x - p1.x) / 2);
-    el.pending.setAttribute("d", `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`);
-    el.pending.setAttribute("stroke", KINDS[state.linkKind].color);
-  }
-
-  function renderLegend() {
-    el.legend.replaceChildren();
-    for (const [kind, style] of Object.entries(KINDS)) {
-      const sample = svg("svg", { width: "28", height: "10" });
-      const line = svg("line", { x1: "0", y1: "5", x2: "28", y2: "5", stroke: style.color, "stroke-width": "2" });
-      if (style.dash) line.setAttribute("stroke-dasharray", style.dash);
-      sample.append(line);
-      el.legend.append(h("span", { title: style.meaning }, sample, kind));
-    }
-  }
-
   // ---------- rendering: inspector ----------
 
-  let fieldCounter = 0;
-
-  // A labelled input that saves on change. The save runs after the browser
-  // has moved focus, so redrawing the panel can put focus back where it went.
-  function field({ label, key, value, onCommit, type = "text", options, placeholder, note }) {
-    const id = `f${++fieldCounter}`;
-    let input;
-    if (type === "select") {
-      input = h(
-        "select",
-        { id, "data-key": key },
-        options.map((opt) => h("option", { value: opt.value, text: opt.label, selected: opt.value === value }))
-      );
-    } else if (type === "textarea") {
-      input = h("textarea", { id, "data-key": key, placeholder });
-      input.value = value || "";
-    } else {
-      input = h("input", { id, type: "text", "data-key": key, placeholder, spellcheck: "false" });
-      input.value = value || "";
-    }
-    if (readOnly()) input.disabled = true;
-    input.addEventListener("change", () => {
-      const next = input.value;
-      setTimeout(() => onCommit(next), 0);
-    });
-    return h("label", { class: "field", for: id }, h("span", { text: label }), input, note ? h("div", { class: "note", text: note }) : null);
+  function row(label, value) {
+    if (value === undefined || value === null || value === "") return null;
+    return h("div", { class: "row" }, h("div", { class: "row-label", text: label }), h("div", { class: "row-value", text: text(value) }));
   }
 
-  // A button that changes the rig; left out for view-only folder rigs.
-  function editButton(attrs) {
-    return readOnly() ? null : h("button", { type: "button", ...attrs });
+  function codeRow(label, value) {
+    if (!value) return null;
+    return h("div", { class: "row" }, h("div", { class: "row-label", text: label }), h("code", { class: "row-value", text: text(value) }));
   }
 
-  function readonly(label, value) {
-    return h("div", { class: "readonly" }, h("div", { class: "note", text: label }), h("code", { text: value }));
-  }
-
-  function focusField(key) {
-    setTimeout(() => {
-      const target = el.panel.querySelector(`[data-key="${key}"]`);
-      if (target) {
-        target.focus();
-        if (target.select) target.select();
-      }
-    }, 0);
+  function statusRow(status) {
+    return h(
+      "div",
+      { class: "row" },
+      h("div", { class: "row-label", text: "Status" }),
+      h("div", { class: "row-value" }, h("span", { class: `dot tone-${status.tone}`, "aria-hidden": "true" }), status.label)
+    );
   }
 
   function edgeListItem(e) {
     return h(
       "li",
-      { onclick: () => select("edge", e.key), title: KINDS[e.kind] ? KINDS[e.kind].meaning : e.kind },
+      { onclick: () => select("edge", e.key), title: KINDS[e.kind] ? KINDS[e.kind].meaning : text(e.kind) },
       h("span", { class: "kind-dot", style: `background:${(KINDS[e.kind] || {}).color || "#8a93a6"}` }),
-      `${e.from} ${e.kind} ${e.to}`
+      `${e.from} ${text(e.kind)} ${e.to}`
     );
   }
 
-  function rigPanel(problems) {
+  function memberListItem(pod, m) {
+    const qualified = M.qualify(pod.id, m.id);
+    const status = isRunning() ? S.seatStatus(seatFor(qualified)) : null;
+    return h(
+      "li",
+      { onclick: () => select("member", qualified) },
+      status ? h("span", { class: `dot tone-${status.tone}`, "aria-hidden": "true" }) : null,
+      `${text(m.label) || m.id}${status ? ` · ${status.label}` : ` · ${text(m.runtime)}`}`
+    );
+  }
+
+  function rigPanel() {
     const rig = state.rig;
-    const edges = M.listEdges(rig);
-    const members = rig.pods.reduce((n, p) => n + p.members.length, 0);
-    return [
-      h("h3", { text: "Rig" }),
-      field({ label: "Name", key: "rig-name", value: rig.name, onCommit: renameRig, note: "Seats are addressed as pod-member@name." }),
-      field({
-        label: "Summary",
-        key: "rig-summary",
-        type: "textarea",
-        value: rig.summary,
-        placeholder: "What this team is for",
-        onCommit: (v) => apply(M.updateRigInfo(state.rig, { summary: v })),
-      }),
-      field({
-        label: "Culture file",
-        key: "rig-culture",
-        value: rig.culture_file,
-        placeholder: "e.g. CULTURE.md (optional)",
-        onCommit: (v) => apply(M.updateRigInfo(state.rig, { culture_file: v })),
-      }),
-      h("p", { class: "note", text: `${rig.pods.length} pods, ${members} members, ${edges.length} links. ${problems.length ? "" : "OpenRig would accept this spec's structure."}` }),
-      h("h2", { text: "Pods" }),
-      h(
-        "ul",
-        { class: "list" },
-        rig.pods.map((p) => h("li", { onclick: () => select("pod", p.id) }, `${p.label} (${p.id}), ${p.members.length} member${p.members.length === 1 ? "" : "s"}`))
-      ),
-      h("div", { class: "actions" }, editButton({ onclick: addPod, text: "Add pod" })),
-    ];
+    const pods = Array.isArray(rig && rig.pods) ? rig.pods : [];
+    const members = pods.reduce((n, p) => n + (Array.isArray(p.members) ? p.members.length : 0), 0);
+    const content = [];
+    if (isRunning()) {
+      const entry = findRunning(state.view.rigId);
+      const status = S.rigStatus(entry);
+      content.push(
+        h("h3", { text: text(entry.name) }),
+        statusRow(status),
+        row("Seats", status.summary),
+        row("Up for", entry.uptime),
+        row("Last snapshot", entry.latestSnapshot),
+        row("Status as of", formatTime(state.install.readAt)),
+        codeRow("Rig id", entry.rigId)
+      );
+      if (entry.nodesError) content.push(h("p", { class: "status-note warning", text: entry.nodesError }));
+      const specIds = new Set(pods.flatMap((p) => (Array.isArray(p.members) ? p.members.map((m) => M.qualify(p.id, m.id)) : [])));
+      const extra = [...state.nodes.keys()].filter((id) => !specIds.has(id));
+      if (extra.length) content.push(h("p", { class: "note", text: `Seats not in the spec: ${extra.join(", ")}` }));
+    } else if (state.view) {
+      const { folder } = findDefinition(state.view.folderId, state.view.path);
+      content.push(h("h3", { text: rig && typeof rig.name === "string" ? rig.name : "(no name)" }), row("Folder", folder.label), codeRow("File", state.view.path));
+    }
+    if (rig && !state.cannotDraw) {
+      content.push(
+        row("Summary", rig.summary),
+        row("Culture file", rig.culture_file),
+        row("Contents", `${pods.length} pods, ${members} members, ${M.listEdges(rig).length} links`),
+        h("h2", { text: "Pods" }),
+        h(
+          "ul",
+          { class: "list" },
+          pods.map((p) => h("li", { onclick: () => select("pod", p.id) }, `${text(p.label) || p.id} (${p.id}), ${p.members.length} member${p.members.length === 1 ? "" : "s"}`))
+        )
+      );
+    }
+    return content;
   }
 
   function podPanel(podId) {
     const pod = M.findPod(state.rig, podId);
     return [
-      h("h3", { text: `Pod ${pod.label}` }),
-      field({ label: "Id", key: "pod-id", value: pod.id, onCommit: (v) => updatePod(podId, { id: v }), note: "No dots or @. Cross-pod links are renamed with it." }),
-      field({ label: "Label", key: "pod-label", value: pod.label, onCommit: (v) => updatePod(podId, { label: v }) }),
-      field({ label: "Summary", key: "pod-summary", type: "textarea", value: pod.summary, placeholder: "Optional", onCommit: (v) => updatePod(podId, { summary: v }) }),
+      h("h3", { text: `Pod ${text(pod.label) || pod.id}` }),
+      codeRow("Id", pod.id),
+      row("Summary", pod.summary),
       h("h2", { text: "Members" }),
-      h(
-        "ul",
-        { class: "list" },
-        pod.members.length
-          ? pod.members.map((m) => h("li", { onclick: () => select("member", M.qualify(pod.id, m.id)) }, `${m.label || m.id} · ${m.runtime}`))
-          : h("li", { class: "empty", text: "No members yet. A pod needs at least one." })
-      ),
-      h(
-        "div",
-        { class: "actions" },
-        editButton({ onclick: () => addMember(podId), text: "Add member" }),
-        editButton({ class: "danger", onclick: () => deletePod(podId), text: "Delete pod" })
-      ),
+      h("ul", { class: "list" }, pod.members.length ? pod.members.map((m) => memberListItem(pod, m)) : h("li", { class: "empty", text: "No members." })),
     ];
   }
 
   function memberPanel(qualified) {
     const member = M.findMember(state.rig, qualified);
     const { podId } = M.splitQualified(qualified);
-    const isTerminal = member.runtime === "terminal";
     const edges = M.listEdges(state.rig).filter((e) => e.from === qualified || e.to === qualified);
-    const set = (patch) => updateMember(qualified, patch);
-    return [
-      h("h3", { text: member.label || member.id }),
-      readonly("Session address", `${podId}-${member.id}@${state.rig.name}`),
-      field({ label: "Id", key: "member-id", value: member.id, onCommit: (v) => set({ id: v }), note: "No dots or @. Links are renamed with it." }),
-      field({ label: "Label", key: "member-label", value: member.label, placeholder: "Optional display name", onCommit: (v) => set({ label: v }) }),
-      field({
-        label: "Runtime",
-        key: "member-runtime",
-        type: "select",
-        value: member.runtime,
-        options: M.RUNTIMES.map((r) => ({ value: r, label: r })),
-        onCommit: (v) => set({ runtime: v }),
-      }),
-      isTerminal
-        ? h("p", { class: "note", text: "Terminal members always use agent_ref builtin:terminal and profile none." })
-        : [
-            field({
-              label: "Agent ref",
-              key: "member-agent-ref",
-              value: member.agent_ref,
-              onCommit: (v) => set({ agent_ref: v }),
-              note: "local:relative/path or path:/absolute/path to a folder with agent.yaml",
-            }),
-            field({ label: "Profile", key: "member-profile", value: member.profile, onCommit: (v) => set({ profile: v }) }),
-            field({ label: "Model", key: "member-model", value: member.model, placeholder: "Runtime default", onCommit: (v) => set({ model: v }) }),
-          ],
-      field({ label: "Working directory", key: "member-cwd", value: member.cwd, onCommit: (v) => set({ cwd: v }), note: "Relative paths start from the spec's folder." }),
-      field({
-        label: "Restore policy",
-        key: "member-restore",
-        type: "select",
-        value: member.restore_policy || "",
-        options: [{ value: "", label: "Agent default" }, ...M.RESTORE_POLICIES.map((p) => ({ value: p, label: p }))],
-        onCommit: (v) => set({ restore_policy: v }),
-      }),
+    const content = [h("h3", { text: text(member.label) || member.id })];
+    if (isRunning()) {
+      const seat = seatFor(qualified);
+      const status = S.seatStatus(seat);
+      content.push(statusRow(status));
+      if (status.detail) content.push(h("p", { class: `status-note ${status.tone === "bad" ? "warning" : ""}`, text: status.detail }));
+      if (seat) {
+        const work = [
+          seat.inProgressWorkCount ? `${seat.inProgressWorkCount} in progress` : null,
+          seat.pendingWorkCount ? `${seat.pendingWorkCount} pending` : null,
+          seat.blockedWorkCount ? `${seat.blockedWorkCount} blocked` : null,
+        ].filter(Boolean);
+        content.push(
+          codeRow("Session", seat.canonicalSessionName),
+          row("Session state", seat.sessionStatus),
+          row("Startup", seat.startupStatus),
+          row("Activity", seat.activity),
+          row("Queue work", work.length ? work.join(", ") : "none"),
+          row("Last activity", seat.lastActivityAt ? formatTime(seat.lastActivityAt) : null),
+          codeRow("Attach", seat.tmuxAttachCommand)
+        );
+      }
+    } else {
+      content.push(codeRow("Session address", `${podId}-${member.id}@${text(state.rig.name)}`));
+    }
+    content.push(
+      row("Runtime", member.runtime),
+      row("Model", member.model),
+      codeRow("Agent ref", member.agent_ref),
+      row("Profile", member.profile),
+      codeRow("Working directory", member.cwd),
+      row("Restore policy", member.restore_policy),
       h("h2", { text: "Links" }),
-      h("ul", { class: "list" }, edges.length ? edges.map(edgeListItem) : h("li", { class: "empty", text: "No links. Use the port on the canvas." })),
-      h("div", { class: "actions" }, editButton({ class: "danger", onclick: () => deleteMember(qualified), text: "Delete member" })),
-    ];
+      h("ul", { class: "list" }, edges.length ? edges.map(edgeListItem) : h("li", { class: "empty", text: "No links." }))
+    );
+    return content;
   }
 
   function edgePanel(key) {
     const edge = M.listEdges(state.rig).find((e) => e.key === key);
+    const style = KINDS[edge.kind];
     return [
       h("h3", { text: "Link" }),
-      readonly("From", memberName(edge.from)),
-      readonly("To", memberName(edge.to)),
-      field({
-        label: "Kind",
-        key: "edge-kind",
-        type: "select",
-        value: edge.kind,
-        options: M.EDGE_KINDS.map((k) => ({ value: k, label: k })),
-        onCommit: (kind) => {
-          const result = M.updateEdgeKind(state.rig, key, kind);
-          if (result.error) return apply(result);
-          state.selected = { kind: "edge", id: M.listEdges(result.rig).find((e) => e.kind === kind && e.from === edge.from && e.to === edge.to).key };
-          commit(result.rig);
-        },
-        note: KINDS[edge.kind] ? `${edge.from} ${KINDS[edge.kind].meaning} ${edge.to}.` : null,
-      }),
+      codeRow("From", edge.from),
+      codeRow("To", edge.to),
+      row("Kind", edge.kind),
+      style ? h("p", { class: "note", text: `${edge.from} ${style.meaning} ${edge.to}.` }) : null,
       h("p", { class: "note", text: edge.podId ? `Stored in pod ${edge.podId}'s edges.` : "Stored in the rig's cross-pod edges." }),
-      h(
-        "div",
-        { class: "actions" },
-        editButton({
-          class: "danger",
-          text: "Delete link",
-          onclick: () => {
-            state.selected = null;
-            commit(M.removeEdge(state.rig, key));
-          },
-        })
-      ),
     ];
   }
 
   function yamlPanel() {
-    const text = Y.toYaml(state.rig);
+    const yaml = Y.toYaml(state.rig);
     return [
       h(
         "div",
         { class: "actions" },
-        h("button", { type: "button", text: "Copy", onclick: () => copyText(text) }),
-        h("button", { type: "button", text: "Download", onclick: () => downloadText(`${state.rig.name}.yaml`, text) })
+        h("button", { type: "button", text: "Copy", onclick: () => copyText(yaml) }),
+        h("button", { type: "button", text: "Download", onclick: () => downloadText(`${text(state.rig.name) || "rig"}.yaml`, yaml) })
       ),
       h("p", {
         class: "note",
-        text: readOnly()
-          ? "The spec as the editor reads it. Comments and formatting in the file are not shown."
-          : "Launch with rig up <file>. Pod positions are editor-only and not in the spec.",
+        text: isRunning() ? "The spec OpenRig would use to recreate this rig." : "The definition as read from its file. Comments and formatting are not shown.",
       }),
-      h("pre", { class: "yaml", text }),
+      h("pre", { class: "yaml", text: yaml }),
     ];
   }
 
-  function copyText(text) {
+  function copyText(value) {
     const fallback = () => {
       const area = h("textarea", { style: "position:fixed;opacity:0" });
-      area.value = text;
+      area.value = value;
       document.body.append(area);
       area.select();
       let copied = false;
@@ -1011,14 +734,14 @@
       showToast(copied ? "YAML copied" : "Could not copy; select the text and copy it yourself");
     };
     if (navigator.clipboard && window.isSecureContext) {
-      navigator.clipboard.writeText(text).then(() => showToast("YAML copied"), fallback);
+      navigator.clipboard.writeText(value).then(() => showToast("YAML copied"), fallback);
     } else {
       fallback();
     }
   }
 
-  function downloadText(filename, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: "text/yaml" }));
+  function downloadText(filename, value) {
+    const url = URL.createObjectURL(new Blob([value], { type: "text/yaml" }));
     const link = h("a", { href: url, download: filename });
     document.body.append(link);
     link.click();
@@ -1026,79 +749,67 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function renderInspector(problems) {
-    // Keep focus on the same field across a redraw.
-    const active = document.activeElement;
-    const activeKey = active && el.panel.contains(active) ? active.dataset.key : null;
+  // Running rigs list seats that need a look; definitions list what
+  // OpenRig would refuse.
+  function renderProblems(problems) {
+    el.problems.replaceChildren();
+    el.problems.className = "problems";
+    let title = null;
+    let items = [];
+    if (isRunning() && !state.cannotDraw) {
+      items = [...state.nodes.values()]
+        .map((n) => ({ n, s: S.seatStatus(n) }))
+        .filter(({ s }) => s.tone === "bad" || s.tone === "warn")
+        .map(({ n, s }) => `${n.logicalId}: ${s.label}${s.detail ? ` – ${s.detail}` : ""}`);
+      title = "Needs a look:";
+    } else if (state.view && !state.cannotDraw) {
+      items = problems;
+      title = "OpenRig would refuse this spec:";
+      const hints = M.rigHints(state.rig);
+      if (!items.length && hints.length) {
+        items = hints;
+        title = "Accepted, but probably unfinished:";
+        el.problems.className = "problems hints";
+      }
+    }
+    el.problems.hidden = items.length === 0;
+    if (items.length) el.problems.append(h("strong", { text: title }), h("ul", {}, items.map((p) => h("li", { text: p }))));
+  }
 
+  function renderInspector(problems) {
     el.tabDetails.classList.toggle("active", state.tab === "details");
     el.tabYaml.classList.toggle("active", state.tab === "yaml");
     el.tabDetails.setAttribute("aria-selected", String(state.tab === "details"));
     el.tabYaml.setAttribute("aria-selected", String(state.tab === "yaml"));
-
-    const hints = state.rig ? M.rigHints(state.rig) : [];
-    el.problems.hidden = !(state.rig && (problems.length || hints.length));
-    el.problems.className = "problems" + (problems.length ? "" : " hints");
-    el.problems.replaceChildren();
-    if (state.rig && problems.length) {
-      el.problems.append(
-        h("strong", { text: "OpenRig would refuse this spec:" }),
-        h("ul", {}, problems.map((p) => h("li", { text: p })))
-      );
-    }
-    if (state.rig && hints.length) {
-      el.problems.append(
-        h("strong", { text: "Accepted, but probably unfinished:" }),
-        h("ul", {}, hints.map((p) => h("li", { text: p })))
-      );
-    }
+    renderProblems(problems);
 
     el.panel.replaceChildren();
-    if (!state.rig) {
-      el.panel.append(h("p", { class: "note", text: "Open a rig from the list, or create a new one." }));
+    if (!state.view) {
+      el.panel.append(h("p", { class: "note", text: "Pick a rig on the left." }));
       return;
-    }
-    if (state.folderView) {
-      el.panel.append(
-        h(
-          "div",
-          { class: "folder-banner" },
-          h("strong", { text: "View only" }),
-          h("div", { class: "note", text: `${state.folderView.label}: ${state.folderView.path}` }),
-          state.folderView.shapeError
-            ? h("div", { class: "note", text: `This file cannot be drawn: ${state.folderView.shapeError}.` })
-            : h("button", { type: "button", text: "Make an editable copy", onclick: copyFolderRig })
-        )
-      );
-      if (state.folderView.shapeError) return;
     }
     const sel = state.selected;
     let content;
-    if (state.tab === "yaml") content = yamlPanel();
-    else if (!sel) content = rigPanel(problems);
+    if (state.tab === "yaml" && state.rig && typeof state.rig === "object") content = yamlPanel();
+    else if (!sel || state.cannotDraw) content = rigPanel();
     else if (sel.kind === "pod") content = podPanel(sel.id);
     else if (sel.kind === "member") content = memberPanel(sel.id);
     else content = edgePanel(sel.id);
-    if (sel && state.tab === "details") {
-      content = [h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", text: "← Rig settings", onclick: () => clearSelection() })), ...content];
+    if (sel && state.tab === "details" && !state.cannotDraw) {
+      content = [h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", text: "← Rig", onclick: clearSelection })), ...content];
     }
-    el.panel.append(...content.flat());
-
-    if (activeKey) {
-      const target = el.panel.querySelector(`[data-key="${activeKey}"]`);
-      if (target) target.focus();
-    }
+    if (state.cannotDraw) content.push(h("p", { class: "status-note warning", text: `Cannot draw: ${state.cannotDraw}.` }));
+    el.panel.append(...content.flat().filter(Boolean));
   }
 
-  // Drops a selection whose target no longer exists.
+  // Drops a selection whose target no longer exists (e.g. after Refresh).
   function checkSelection() {
-    // A link being drawn ends when its member goes away (deleted, renamed,
-    // or changed in another tab).
-    if (state.linkFrom !== null && (!state.rig || !M.findMember(state.rig, state.linkFrom))) {
-      state.linkFrom = null;
-    }
     const sel = state.selected;
-    if (!sel || !state.rig) return;
+    if (!sel) return;
+    if (!state.rig || state.cannotDraw) {
+      state.selected = null;
+      return;
+    }
     const exists =
       (sel.kind === "pod" && M.findPod(state.rig, sel.id)) ||
       (sel.kind === "member" && M.findMember(state.rig, sel.id)) ||
@@ -1108,28 +819,15 @@
 
   function render() {
     checkSelection();
-    // A folder file that cannot be drawn is not validated either.
-    const drawable = state.rig && !(state.folderView && state.folderView.shapeError);
-    let problems = [];
-    try {
-      problems = drawable ? M.validateRig(state.rig) : [];
-    } catch (err) {
-      // Safety net for folder files: show why instead of freezing the page.
-      if (!state.folderView) throw err;
-      state.folderView.shapeError = `the editor could not read it (${err.message})`;
-      state.layout = {};
-    }
+    const problems = state.view && state.view.kind === "definition" && !state.cannotDraw ? M.validateRig(state.rig) : [];
     renderSidebar();
     renderToolbar(problems);
-    if (state.drag) {
-      renderLinks();
-    } else {
-      renderCanvas();
-    }
+    if (state.drag) renderLinks();
+    else renderCanvas();
     renderInspector(problems);
   }
 
-  // ---------- pod dragging ----------
+  // ---------- pod dragging (positions are kept only while open) ----------
 
   function onPodPointerDown(event, podId, podEl) {
     if (event.button !== 0) return;
@@ -1162,58 +860,22 @@
     state.drag = null;
     if (drag.moved) {
       state.justDragged = true;
-      if (!readOnly()) store.save(state.recordId, { layout: state.layout });
       render();
     }
   }
 
-  // ---------- global events ----------
-
-  el.canvas.addEventListener("pointermove", (event) => {
-    if (state.linkFrom === null) return;
-    state.lastPoint = stagePoint(event);
-    renderPending();
-  });
+  // ---------- events ----------
 
   el.canvas.addEventListener("click", (event) => {
     if (event.target.closest(".pod, .link-group")) return;
-    if (state.linkFrom !== null) cancelLinking();
-    else if (state.selected) clearSelection();
+    if (state.selected) clearSelection();
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
-    if (event.key === "Escape") {
-      if (state.linkFrom !== null) cancelLinking();
-      else if (state.selected) clearSelection();
-    } else if ((event.key === "Delete" || event.key === "Backspace") && state.selected) {
-      event.preventDefault();
-      deleteSelected();
-    }
+    if (event.key === "Escape" && state.selected) clearSelection();
   });
 
-  // Another tab changed the saved rigs: reload the list and the open rig.
-  window.addEventListener("storage", (event) => {
-    if (event.key !== window.RigStorage.STORAGE_KEY || state.drag) return;
-    store.refresh();
-    if (!state.recordId) return render();
-    const record = store.get(state.recordId);
-    if (!record) {
-      showToast("This rig was deleted in another tab");
-      const first = store.list()[0];
-      openRig(first ? first.id : null);
-      return;
-    }
-    state.rig = record.spec;
-    state.layout = L.completeLayout(record.spec, record.layout, canvasWidth());
-    render();
-  });
-
-  el.newRig.addEventListener("click", newRig);
-  el.duplicateRig.addEventListener("click", duplicateRig);
-  el.deleteRig.addEventListener("click", deleteRig);
-  el.restoreExamples.addEventListener("click", restoreExamples);
-  el.addPod.addEventListener("click", addPod);
+  el.refresh.addEventListener("click", () => load());
   el.tabDetails.addEventListener("click", () => {
     state.tab = "details";
     render();
@@ -1223,36 +885,10 @@
     render();
   });
 
-  for (const kind of M.EDGE_KINDS) {
-    el.linkKind.append(h("option", { value: kind, text: kind, title: KINDS[kind].meaning }));
-  }
-  el.linkKind.addEventListener("change", () => {
-    state.linkKind = el.linkKind.value;
-    renderPending();
-  });
-
   // ---------- start ----------
 
   renderMarkers();
   renderLegend();
-  const records = store.list();
-  const last = recall();
-  const firstStored = records.length ? records[0].id : null;
-  openRig(records.some((r) => r.id === last) ? last : firstStored);
-  // Folder rigs arrive after the page is drawn; reopen the last one if it
-  // was a folder rig that is still there.
-  loadFolders().then(() => {
-    const reopen =
-      last &&
-      state.folders
-        .flatMap((f) => f.rigs.map((r) => ({ folderId: f.id, path: r.path })))
-        .find((r) => folderKey(r.folderId, r.path) === last);
-    try {
-      if (reopen) openFolderRig(reopen.folderId, reopen.path);
-      else render();
-    } catch (err) {
-      console.error(err);
-      openRig(firstStored);
-    }
-  });
+  render();
+  load();
 })();

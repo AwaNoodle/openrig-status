@@ -1,29 +1,114 @@
-// Loads the real index.html in jsdom and drives the main user paths.
-// Not a browser: no layout, no real pointer capture. It catches script
-// errors and wiring mistakes between the UI and the model.
+// Loads the real index.html in jsdom with a stand-in for the server's
+// /api/install and /api/rigs, and checks what the viewer shows.
+// Not a browser: no layout, no real pointer capture.
 const test = require("node:test");
 const { JSDOM, VirtualConsole, ResourceLoader } = require("jsdom");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
+const { EXAMPLE_RIGS } = require("./fixtures/example-rigs.js");
 
 const REPO = path.join(__dirname, "..");
-const KEY = "openrig-rig-editor.v1";
-const errors = [];
+const spec = (name) => JSON.parse(JSON.stringify(EXAMPLE_RIGS.find((r) => r.name === name)));
 
-// jsdom gives file:// pages no localStorage, so serve the repo files under a
-// pretend http origin instead.
+// jsdom gives file:// pages no localStorage, so serve the repo under a pretend origin.
 class RepoLoader extends ResourceLoader {
   fetch(url) {
-    const file = path.join(REPO, new URL(url).pathname);
-    return Promise.resolve(fs.readFileSync(file));
+    return Promise.resolve(fs.readFileSync(path.join(REPO, new URL(url).pathname)));
   }
 }
 
-async function load(savedStorage, folderResponse) {
+const seat = (logicalId, extra = {}) => ({
+  logicalId,
+  canonicalSessionName: `${logicalId.replace(".", "-")}@rig`,
+  nodeKind: "agent",
+  runtime: "claude-code",
+  sessionStatus: "running",
+  startupStatus: "ready",
+  lifecycleState: "running",
+  needsAttention: false,
+  latestError: null,
+  pendingWorkCount: 0,
+  inProgressWorkCount: 0,
+  blockedWorkCount: 0,
+  lastActivityAt: "2026-10-28T22:00:00.000Z",
+  tmuxAttachCommand: `tmux attach -t ${logicalId.replace(".", "-")}@rig`,
+  activity: "idle",
+  needsInput: null,
+  ...extra,
+});
+
+function install() {
+  return {
+    daemon: { url: "http://host.docker.internal:7433", ok: true, error: null },
+    readAt: "2026-10-28T22:59:00.000Z",
+    rigs: [
+      {
+        rigId: "R-starter",
+        name: "starter",
+        status: "running",
+        lifecycleState: "running",
+        uptime: "1d 1h",
+        nodeCount: 2,
+        runningCount: 2,
+        attentionCount: 0,
+        latestSnapshot: "2m ago",
+        spec: spec("starter"),
+        specError: null,
+        nodes: [seat("dev.build", { activity: "working", inProgressWorkCount: 1 }), seat("dev.review")],
+        nodesError: null,
+      },
+      {
+        rigId: "R-kernel",
+        name: "kernel",
+        status: "running",
+        lifecycleState: "attention_required",
+        uptime: "1d 1h",
+        nodeCount: 4,
+        runningCount: 4,
+        attentionCount: 1,
+        latestSnapshot: "2m ago",
+        spec: spec("kernel"),
+        specError: null,
+        nodes: [
+          seat("advisor.lead", { startupStatus: "attention_required", lifecycleState: "attention_required", needsAttention: true, latestError: "Readiness timeout after 30s" }),
+          seat("operator.agent", { needsInput: { count: 1, reason: "permission_prompt" } }),
+          seat("operator.human", { nodeKind: "infrastructure", runtime: "terminal", activity: "working" }),
+          // queue.worker has no seat
+        ],
+        nodesError: null,
+      },
+      { rigId: "R-broken", name: "broken", status: "running", lifecycleState: "running", nodeCount: 0, runningCount: 0, spec: null, specError: "Cannot read its spec (HTTP 500)", nodes: [], nodesError: null },
+    ],
+  };
+}
+
+function folders() {
+  return {
+    folders: [
+      { id: "library", label: "Spec library", rigs: [], errors: [], truncated: false, error: null },
+      {
+        id: "builtin",
+        label: "Built-in rigs",
+        rigs: [
+          { path: "launch/factory/rig.yaml", spec: spec("factory") },
+          { path: "bad/rig.yaml", spec: { version: "0.2", name: "bad", pods: [{ id: "p", label: "P", members: [{ id: "a", agent_ref: 123, profile: "default", runtime: "codex", cwd: "." }] }] } },
+          { path: "odd/rig.yaml", spec: { name: "odd", pods: [{ id: "p" }] } },
+        ],
+        errors: [{ path: "broken/rig.yaml", error: "YAML error: bad indentation" }],
+        truncated: false,
+        error: null,
+      },
+    ],
+  };
+}
+
+async function load({ installData = install(), folderData = folders(), saved = {}, withFetch = true } = {}) {
+  const errors = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
-  vc.on("error", (e) => errors.push(String(e)));
+  const responses = { install: installData, rigs: folderData };
+  const fetched = [];
   const dom = new JSDOM(fs.readFileSync(path.join(REPO, "index.html"), "utf8"), {
     url: "http://localhost/index.html",
     runScripts: "dangerously",
@@ -31,362 +116,198 @@ async function load(savedStorage, folderResponse) {
     pretendToBeVisual: true,
     virtualConsole: vc,
     beforeParse(window) {
-      window.confirm = () => true;
       window.Element.prototype.setPointerCapture = function () {};
       window.Element.prototype.scrollTo = function () {};
-      window.URL.createObjectURL = () => "blob:x";
-      window.URL.revokeObjectURL = () => {};
       window.addEventListener("error", (e) => errors.push(e.message));
-      if (folderResponse) {
-        // Stands in for server/server.js's /api/rigs.
+      for (const [k, v] of Object.entries(saved)) window.localStorage.setItem(k, v);
+      if (withFetch) {
         window.fetch = (url) => {
-          window.fetchedUrl = url;
-          return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(folderResponse))) });
+          fetched.push(url);
+          const body = url === "api/install" ? responses.install : url === "api/rigs" ? responses.rigs : null;
+          if (!body) return Promise.resolve({ ok: false, status: 404 });
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
         };
+      } else {
+        delete window.fetch;
       }
-      if (savedStorage) for (const [k, v] of Object.entries(savedStorage)) window.localStorage.setItem(k, v);
     },
   });
-  await new Promise((resolve) => dom.window.addEventListener("load", resolve));
-  return dom.window;
-}
-
-const tick = () => new Promise((r) => setTimeout(r, 5));
-
-test("editing journey: view, edit, create, delete and reload rigs", async () => {
-  let w = await load();
+  const w = dom.window;
+  await new Promise((resolve) => w.addEventListener("load", resolve));
+  await tick();
   const d = w.document;
   const $ = (sel) => d.querySelector(sel);
   const $$ = (sel) => [...d.querySelectorAll(sel)];
-  const saved = () => JSON.parse(w.localStorage.getItem(KEY));
-  const savedRig = (name) => saved().rigs.find((r) => r.spec.name === name).spec;
-  const member = (q) => {
-    const [pod] = q.split(".");
-    return $$(`.pod[data-pod="${pod}"] .member`).find((m) => m.title.startsWith(q + " "));
-  };
-  const setField = async (key, value) => {
-    const input = $(`#panel [data-key="${key}"]`);
-    assert.ok(input, `field ${key} exists`);
-    input.value = value;
-    input.dispatchEvent(new w.Event("change", { bubbles: true }));
-    await tick();
-  };
-  const toast = () => $("#toast").textContent;
+  const sidebarButton = (title) => $$(".sidebar button").find((b) => b.title === title || b.title.startsWith(`${title}:`));
+  const member = (q) => $(`.member[data-member="${q}"]`);
+  return { w, d, $, $$, sidebarButton, member, errors, responses, fetched };
+}
 
-  // 1. Examples are seeded and the first one opens.
-  assert.deepEqual($$("#rig-list button").map((b) => b.childNodes[0].textContent), ["starter", "code-review", "research", "pm", "factory", "kernel"]);
-  assert.equal($("#rig-title").textContent, "starter");
-  assert.equal($("#problem-badge").textContent, "Valid spec");
+const tick = () => new Promise((r) => setTimeout(r, 10));
+const realErrors = (errors) => errors.filter((e) => !e.startsWith("Not implemented: navigation"));
+
+test("running rigs are listed with their status and the first one opens", async () => {
+  const { w, $, $$, errors, fetched } = await load();
+  assert.deepEqual(fetched.sort(), ["api/install", "api/rigs"]);
+  assert.match($("#read-at").textContent, /^As of /);
+  const running = $$("#running-list button").map((b) => b.textContent);
+  assert.equal(running.length, 3);
+  assert.match(running[0], /starter.*running · 2\/2 seats running/);
+  assert.match(running[1], /kernel.*needs attention · 4\/4 seats running, 1 needs attention/);
+  assert.ok($$("#running-list .dot.tone-bad").length === 1, "kernel shows a red dot");
+
+  assert.equal($("#rig-title").textContent, "starter · running rig");
+  assert.equal($("#status-badge").textContent, "running");
   assert.equal($$(".pod").length, 1);
   assert.equal($$(".member").length, 2);
   assert.equal($$(".link-group").length, 1);
+  assert.match($('.member[data-member="dev.build"] .member-sub').textContent, /working/);
+  assert.match($('.member[data-member="dev.review"] .member-sub').textContent, /idle/);
 
-  // 2. Open factory: 3 pods, 7 members, 11 links (2 pod-local, 9 cross-pod).
-  $$("#rig-list button")[4].click();
-  assert.equal($("#rig-title").textContent, "factory");
+  // Viewer only: nothing to edit.
+  assert.equal($$(".port, input, textarea, select").length, 0);
+  assert.equal($$("button").some((b) => /New rig|Delete|Duplicate|Add pod/.test(b.textContent)), false);
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
+
+test("seat status, attention and details for a running rig", async () => {
+  const { w, d, $, $$, sidebarButton, member, errors } = await load();
+  sidebarButton("kernel").click();
+  assert.equal($("#rig-title").textContent, "kernel · running rig");
+  assert.equal($("#status-badge").textContent, "needs attention");
+  assert.ok(member("advisor.lead").classList.contains("tone-bad"));
+  assert.match(member("advisor.lead").textContent, /needs attention/);
+  assert.match(member("operator.agent").textContent, /waiting for input/);
+  assert.match(member("queue.worker").textContent, /no seat/);
+  const problems = $("#problems").textContent;
+  assert.match(problems, /Needs a look:/);
+  assert.match(problems, /advisor\.lead: needs attention – Readiness timeout after 30s/);
+  assert.match(problems, /operator\.agent: waiting for input – Stopped at a prompt \(permission prompt\)\./);
+
+  member("advisor.lead").click();
+  const panel = $("#panel").textContent;
+  assert.match(panel, /Statusneeds attention/);
+  assert.match(panel, /Readiness timeout after 30s/);
+  assert.match(panel, /tmux attach -t advisor-lead@rig/);
+  assert.match(panel, /Startupattention_required/);
+
+  assert.equal(member("dev.build"), null, "dev.build is not in kernel");
+  sidebarButton("starter").click();
+  member("dev.build").click();
+  assert.match($("#panel").textContent, /Queue work1 in progress/);
+
+  // The rig panel shows the rig's numbers.
+  $("#canvas").click();
+  assert.match($("#panel").textContent, /Seats2\/2 seats running/);
+  assert.match($("#panel").textContent, /Up for1d 1h/);
+
+  // YAML of the running spec.
+  $("#tab-yaml").click();
+  assert.match($("#panel pre").textContent, /name: starter/);
+  assert.match($("#panel").textContent, /recreate this rig/);
+  $("#tab-details").click();
+
+  // A rig whose spec could not be read says so.
+  sidebarButton("broken").click();
+  assert.match($("#empty").textContent, /cannot be drawn: Cannot read its spec \(HTTP 500\)/);
+  assert.equal($$(".pod").length, 0);
+
+  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
+
+test("definitions are listed by folder and checked against the spec rules", async () => {
+  const { w, $, $$, sidebarButton, errors } = await load();
+  assert.deepEqual($$("#definition-list h3").map((x) => x.textContent), ["Spec library", "Built-in rigs"]);
+  assert.match($("#definition-list").textContent, /No rig specs found/);
+  assert.match($("#definition-list").textContent, /broken\/rig\.yaml: YAML error: bad indentation/);
+
+  sidebarButton("launch/factory/rig.yaml").click();
+  assert.equal($("#rig-title").textContent, "factory · definition in Built-in rigs");
+  assert.equal($("#status-badge").textContent, "Valid spec");
   assert.equal($$(".pod").length, 3);
   assert.equal($$(".member").length, 7);
   assert.equal($$(".link-group").length, 11);
+  assert.match($('.member[data-member="dev.qa"] .member-sub').textContent, /codex/);
 
-  // 3. Back to starter. Duplicate link is refused; another kind is added.
-  $$("#rig-list button")[0].click();
-  member("dev.build").querySelector(".port").click();
-  assert.ok($("#canvas").classList.contains("linking"));
-  member("dev.review").click();
-  assert.match(toast(), /already delegates_to/);
-  $("#link-kind").value = "can_observe";
-  $("#link-kind").dispatchEvent(new w.Event("change"));
-  member("dev.review").querySelector(".port").click();
-  member("dev.build").click();
-  assert.equal($$(".link-group").length, 2);
-  assert.deepEqual(savedRig("starter").pods[0].edges.map((e) => e.kind), ["delegates_to", "can_observe"]);
-  assert.match($("#panel h3").textContent, /Link/, "new link is selected");
+  sidebarButton("bad/rig.yaml").click();
+  assert.equal($("#status-badge").textContent, "1 problem");
+  assert.match($("#problems").textContent, /OpenRig would refuse this spec:.*agent_ref must be text/);
 
-  // 4. Change the link's kind in the inspector.
-  await setField("edge-kind", "escalates_to");
-  assert.deepEqual(savedRig("starter").pods[0].edges.map((e) => e.kind), ["delegates_to", "escalates_to"]);
+  sidebarButton("odd/rig.yaml").click();
+  assert.equal($("#status-badge").textContent, "Cannot draw");
+  assert.match($("#empty").textContent, /Pod p has no members list/);
+  $("#tab-yaml").click();
+  $("#tab-details").click();
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
 
-  // 5. Delete the selected link with the keyboard.
-  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-  assert.equal($$(".link-group").length, 1);
+test("Refresh reads the install again and keeps the open rig and selection", async () => {
+  const { w, $, sidebarButton, member, responses, fetched, errors } = await load();
+  sidebarButton("kernel").click();
+  member("advisor.lead").click();
+  const fixed = install();
+  const kernel = fixed.rigs.find((r) => r.name === "kernel");
+  kernel.lifecycleState = "running";
+  kernel.attentionCount = 0;
+  kernel.nodes[0] = seat("advisor.lead");
+  fixed.readAt = "2026-10-28T23:10:00.000Z";
+  responses.install = fixed;
 
-  // 6. Edit a member: label, then rename its id (links follow).
-  member("dev.build").click();
-  assert.equal($('#panel [data-key="member-id"]').value, "build");
-  await setField("member-label", "Builder");
-  assert.equal(member("dev.build").querySelector(".member-name").textContent, "Builder");
-  await setField("member-id", "impl");
-  assert.ok(member("dev.impl"), "renamed member on canvas");
-  assert.deepEqual(savedRig("starter").pods[0].edges, [{ kind: "delegates_to", from: "impl", to: "review" }]);
-  assert.match($("#panel").textContent, /dev-impl@starter/);
-  // Typing Backspace inside a field must not delete the member.
-  const idInput = $('#panel [data-key="member-id"]');
-  idInput.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
-  assert.ok(member("dev.impl"), "Backspace in a field does not delete");
-
-  // 7. Invalid id is refused and the field goes back.
-  await setField("member-id", "bad.id");
-  assert.match(toast(), /no dots/);
-  assert.equal($('#panel [data-key="member-id"]').value, "impl");
-
-  // 8. Terminal runtime hides agent_ref/profile and keeps spec valid.
-  await setField("member-runtime", "terminal");
-  assert.equal($('#panel [data-key="member-agent-ref"]'), null);
-  assert.equal($("#problem-badge").textContent, "Valid spec");
-  await setField("member-runtime", "claude-code");
-  assert.equal(savedRig("starter").pods[0].members[0].agent_ref, "local:agents/impl");
-
-  // 9. Add a pod and a member, link across pods.
-  $("#add-pod").click();
-  assert.equal($$(".pod").length, 2);
-  // An empty pod is accepted by OpenRig, so it is a note, not a problem.
-  assert.equal($("#problem-badge").textContent, "Valid spec");
-  assert.match($("#problems").textContent, /Accepted, but probably unfinished:.*has no members yet/);
-  await setField("pod-label", "Orchestration");
-  // Review finding 1: an id with spaces used to break the canvas.
-  await setField("pod-id", " orch ");
-  assert.ok($('.pod[data-pod="orch"]'), "trimmed pod is drawn");
-  assert.equal($('#panel [data-key="pod-id"]').value, "orch", "pod stays selected under its trimmed id");
-  assert.ok(saved().rigs.find((r) => r.spec.name === "starter").layout.orch, "layout uses the trimmed id");
-  [...$$("#panel button")].find((b) => b.textContent === "Add member").click();
+  $("#refresh").click();
+  assert.equal($("#refresh").textContent, "Refreshing…");
   await tick();
-  await setField("member-id", "lead ");
-  assert.equal($('#panel [data-key="member-id"]').value, "lead", "member stays selected under its trimmed id");
-  assert.equal($("#problem-badge").textContent, "Valid spec");
-  assert.equal($("#problems").hidden, true);
-  member("orch.lead").querySelector(".port").click();
-  member("dev.impl").click();
-  assert.deepEqual(savedRig("starter").edges, [{ kind: "can_observe", from: "orch.lead", to: "dev.impl" }]);
+  assert.equal(fetched.filter((u) => u === "api/install").length, 2);
+  assert.equal($("#refresh").textContent, "Refresh");
+  assert.equal($("#rig-title").textContent, "kernel · running rig");
+  assert.match($("#panel").textContent, /Statusidle/, "selected seat shows its new status");
+  assert.equal(member("advisor.lead").classList.contains("tone-bad"), false);
+  assert.equal($("#status-badge").textContent, "running");
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
 
-  // 10. Pod rename keeps cross-pod links and layout.
-  $('.pod[data-pod="orch"] .pod-header').click();
-  await setField("pod-id", "lead-pod");
-  assert.deepEqual(savedRig("starter").edges, [{ kind: "can_observe", from: "lead-pod.lead", to: "dev.impl" }]);
-  const record = saved().rigs.find((r) => r.spec.name === "starter");
-  assert.ok(record.layout["lead-pod"] && !record.layout.orch, "layout key follows the pod id");
+test("an unreachable daemon is explained and definitions still show", async () => {
+  const down = { daemon: { url: "http://host.docker.internal:7433", ok: false, error: "The OpenRig daemon is not answering. Is it running?" }, readAt: "T", rigs: [] };
+  const { w, $, $$, errors } = await load({ installData: down });
+  assert.match($("#running-list").textContent, /not answering\. Is it running\?/);
+  assert.equal($$("#definition-list button").length, 3);
+  assert.equal($("#rig-title").textContent, "factory · definition in Built-in rigs", "falls back to the first definition");
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
 
-  // 11. Drag a pod by its header; the click after the drag does not select it.
-  $("#canvas").click();
-  const header = $('.pod[data-pod="lead-pod"] .pod-header');
-  const before = { ...record.layout["lead-pod"] };
-  // jsdom has no PointerEvent; a MouseEvent with a pointerId stands in.
+test("the last opened rig reopens after a reload; dragging a pod works", async () => {
+  const first = await load();
+  first.sidebarButton("launch/factory/rig.yaml").click();
+  const saved = { "openrig-install-viewer.v1.last": first.w.localStorage.getItem("openrig-install-viewer.v1.last") };
+  first.w.close();
+
+  const { w, $, errors } = await load({ saved });
+  assert.equal($("#rig-title").textContent, "factory · definition in Built-in rigs");
+  const header = $('.pod[data-pod="orch"] .pod-header');
   const pe = (type, x, y) => {
     const ev = new w.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y });
     Object.defineProperty(ev, "pointerId", { value: 1 });
     return ev;
   };
+  const before = $('.pod[data-pod="orch"]').style.left;
   header.dispatchEvent(pe("pointerdown", 100, 100));
   header.dispatchEvent(pe("pointermove", 160, 140));
   header.dispatchEvent(pe("pointerup", 160, 140));
   header.click();
-  const after = saved().rigs.find((r) => r.spec.name === "starter").layout["lead-pod"];
-  assert.deepEqual(after, { x: before.x + 60, y: before.y + 40 });
-  assert.equal($(".pod.selected"), null, "drag does not select");
-
-  // 12. YAML tab shows the spec.
-  $("#tab-yaml").click();
-  const yaml = $("#panel pre").textContent;
-  assert.match(yaml, /name: starter/);
-  assert.match(yaml, /from: lead-pod.lead/);
-  [...$$("#panel button")].find((b) => b.textContent === "Download").click();
-  $("#tab-details").click();
-
-  // 13. Rig settings: rename to an existing name is refused.
-  $("#canvas").click();
-  await setField("rig-name", "factory");
-  assert.match(toast(), /already called factory/);
-  await setField("rig-name", "my-starter");
-  assert.equal($("#rig-title").textContent, "my-starter");
-  // Review finding 2: OpenRig refuses culture files outside the rig folder.
-  await setField("rig-culture", "../outside.md");
-  assert.match(toast(), /relative path/);
-  assert.equal(savedRig("my-starter").culture_file, "CULTURE.md");
-
-  // 14. New, duplicate, delete, restore examples.
-  $("#new-rig").click();
-  await tick();
-  assert.equal($("#rig-title").textContent, "new-rig");
-  assert.equal($("#problem-badge").textContent, "Valid spec");
-  $("#duplicate-rig").click();
-  assert.equal($("#rig-title").textContent, "new-rig-copy");
-  $("#delete-rig").click();
-  assert.ok(!saved().rigs.some((r) => r.spec.name === "new-rig-copy"));
-  $("#restore-examples").click();
-  assert.ok(saved().rigs.some((r) => r.spec.name === "starter"), "starter example comes back next to my-starter");
-  assert.match(toast(), /Added 1 example rig/);
-
-  // 15. Delete a member with the inspector button, then a pod with Delete.
-  const names = () => $$("#rig-list button").map((b) => b.childNodes[0].textContent);
-  $$("#rig-list button")[names().indexOf("my-starter")].click();
-  member("dev.review").click();
-  [...$$("#panel button")].find((b) => b.textContent === "Delete member").click();
-  assert.equal(member("dev.review"), undefined);
-  $('.pod[data-pod="lead-pod"] .pod-header').click();
-  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-  assert.equal($$(".pod").length, 1);
-  assert.deepEqual(savedRig("my-starter").edges, []);
-
-  // Recheck finding A: deleting the pod a link is being drawn from used to
-  // crash every later redraw.
-  $$("#rig-list button")[names().indexOf("starter")].click();
-  member("dev.build").querySelector(".port").click();
-  [...$$("#panel li")].find((li) => li.textContent.startsWith("Project (dev)")).click();
-  [...$$("#panel button")].find((b) => b.textContent === "Delete pod").click();
-  assert.equal($$(".pod").length, 0);
-  assert.equal($("#canvas").classList.contains("linking"), false, "linking ends with its pod");
-  assert.deepEqual(errors.filter((e) => !e.startsWith("Not implemented: navigation")), [], "no crash");
-  $("#tab-yaml").click();
-  assert.match($("#panel pre").textContent, /pods: \[\]/);
-  $("#tab-details").click();
-  $$("#rig-list button")[names().indexOf("my-starter")].click();
-
-  // Review finding 4: a change saved by another tab shows up here and is
-  // kept when this tab saves its own change.
-  const other = saved();
-  const mine = other.rigs.find((r) => r.spec.name === "my-starter");
-  mine.spec.summary = "edited in another tab";
-  other.rigs.push({ ...other.rigs[0], id: "other-tab", spec: { ...other.rigs[0].spec, name: "from-other-tab" } });
-  w.localStorage.setItem(KEY, JSON.stringify(other));
-  w.dispatchEvent(new w.StorageEvent("storage", { key: KEY }));
-  assert.ok(names().includes("from-other-tab"), "list shows the other tab's rig");
-  $("#canvas").click();
-  assert.equal($('#panel [data-key="rig-summary"]').value, "edited in another tab");
-  await setField("rig-culture", "culture/CULTURE.md");
-  assert.ok(saved().rigs.some((r) => r.spec.name === "from-other-tab"), "this tab's save keeps the other tab's rig");
-  assert.equal(savedRig("my-starter").summary, "edited in another tab");
-
-  // 16. Reload: everything persists and the last rig reopens.
-  const storageCopy = {};
-  for (let i = 0; i < w.localStorage.length; i++) {
-    const k = w.localStorage.key(i);
-    storageCopy[k] = w.localStorage.getItem(k);
-  }
+  assert.notEqual($('.pod[data-pod="orch"]').style.left, before);
+  assert.equal($(".pod.selected"), null, "a drag does not select");
+  assert.deepEqual(realErrors(errors), []);
   w.close();
-  w = await load(storageCopy);
-  assert.equal(w.document.querySelector("#rig-title").textContent, "my-starter");
-  assert.equal(w.document.querySelectorAll(".member").length, 1);
-  assert.equal(w.document.querySelector(".member .member-name").textContent, "Builder");
-
-  // 17. Corrupted storage recovers to examples with a warning.
-  w.close();
-  w = await load({ [KEY]: "{oops" });
-  assert.match(w.document.querySelector("#storage-status").textContent, /could not be read/);
-  assert.equal(w.document.querySelectorAll("#rig-list button").length, 6);
-  w.close();
-
-  // jsdom cannot follow the Download link; that is jsdom, not the app.
-  const real = errors.filter((e) => e !== "Not implemented: navigation (except hash changes)");
-  assert.deepEqual(real, [], "no script errors");
 });
 
-test("rigs from mounted folders are listed and open view-only", async () => {
-  const { EXAMPLE_RIGS } = require("../rig-examples.js");
-  const factory = EXAMPLE_RIGS.find((r) => r.name === "factory");
-  const folders = {
-    folders: [
-      { id: "library", label: "Spec library", rigs: [], errors: [], truncated: false, error: null },
-      {
-        id: "builtin",
-        label: "Built-in rigs",
-        rigs: [
-          { path: "launch/factory/rig.yaml", spec: factory },
-          { path: "odd/rig.yaml", spec: { name: "odd", pods: [{ id: "p" }] } },
-          { path: "typo/rig.yaml", spec: { version: "0.2", name: "typo", pods: [{ id: "p", label: "P", members: [{ id: "a", agent_ref: 123, profile: "default", runtime: "codex", cwd: ".", startup: { files: [null] } }] }] } },
-          { path: "nameless/rig.yaml", spec: { version: "0.2", pods: [{ id: "p", label: "P", members: [] }] } },
-          { path: "dangling/rig.yaml", spec: { version: "0.2", name: "dangling", pods: [{ id: "p", label: "P", members: [{ id: "a", agent_ref: "local:a", profile: "default", runtime: "codex", cwd: "." }], edges: [{ kind: "delegates_to", from: "a", to: "ghost" }] }] } },
-        ],
-        errors: [{ path: "broken/rig.yaml", error: "YAML error: bad indentation" }],
-        truncated: false,
-        error: null,
-      },
-      { id: "gone", label: "Gone", rigs: [], errors: [], truncated: false, error: "Folder not found (is it mounted?)" },
-    ],
-  };
-  errors.length = 0;
-  const w = await load(null, folders);
-  await tick();
-  const d = w.document;
-  const $ = (sel) => d.querySelector(sel);
-  const $$ = (sel) => [...d.querySelectorAll(sel)];
-  assert.equal(w.fetchedUrl, "api/rigs");
-
-  // Sidebar sections.
-  assert.deepEqual($$("#folder-list h2").map((x) => x.textContent), ["Spec library", "Built-in rigs", "Gone"]);
-  assert.match($("#folder-list").textContent, /No rig specs found/);
-  assert.match($("#folder-list").textContent, /broken\/rig.yaml: YAML error: bad indentation/);
-  assert.match($("#folder-list").textContent, /Folder not found \(is it mounted\?\)/);
-
-  // Open factory from the folder: drawn, view-only.
-  const folderButton = (path) => $$("#folder-list button").find((b) => b.title === path);
-  folderButton("launch/factory/rig.yaml").click();
-  assert.equal($("#rig-title").textContent, "factory (view only)");
-  assert.equal($$(".pod").length, 3);
-  assert.equal($$(".member").length, 7);
-  assert.equal($$(".link-group").length, 11);
-  assert.equal($$(".port").length, 0, "no link ports");
-  assert.equal($("#add-pod").disabled, true);
-  assert.equal($("#delete-rig").disabled, true);
-  assert.match($(".folder-banner").textContent, /Built-in rigs: launch\/factory\/rig.yaml/);
-  assert.ok($$("#panel input, #panel textarea").every((i) => i.disabled), "rig fields are disabled");
-
-  // Selecting a member shows its details but nothing can change it.
-  const build = $$(".member").find((m) => m.title.startsWith("dev.build "));
-  build.click();
-  assert.equal($('#panel [data-key="member-id"]').value, "build");
-  assert.equal($('#panel [data-key="member-id"]').disabled, true);
-  assert.equal($$("#panel button").some((b) => /Delete/.test(b.textContent)), false);
-  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
-  assert.equal($$(".member").length, 7, "Delete key does nothing");
-
-  // YAML tab works.
-  $("#tab-yaml").click();
-  assert.match($("#panel pre").textContent, /name: factory/);
-  assert.match($("#panel").textContent, /Comments and formatting in the file are not shown/);
-  $("#tab-details").click();
-
-  // A link to a missing member is listed as a problem and not drawn.
-  folderButton("dangling/rig.yaml").click();
-  assert.equal($$(".link-group").length, 0);
-  assert.match($("#problems").textContent, /does not exist/);
-
-  // A file that cannot be drawn says why instead of crashing.
-  folderButton("odd/rig.yaml").click();
-  assert.equal($("#problem-badge").textContent, "Cannot draw");
-  assert.match($("#empty").textContent, /Pod p has no members list/);
-  $("#tab-yaml").click();
-  $("#tab-details").click();
-
-  // Docker review finding 1: typed-wrong values are listed, not a frozen page.
-  folderButton("typo/rig.yaml").click();
-  assert.equal($("#rig-title").textContent, "typo (view only)");
-  assert.equal($$(".member").length, 1);
-  assert.match($("#problems").textContent, /agent_ref must be text/);
-  assert.match($("#problems").textContent, /each startup file needs a path/);
-  $$(".member")[0].click();
-  assert.equal($('#panel [data-key="member-id"]').value, "a");
-
-  // Docker review finding 4: copying a file with no name gives the copy one.
-  folderButton("nameless/rig.yaml").click();
-  [...$$("#panel button")].find((b) => b.textContent === "Make an editable copy").click();
-  assert.equal($("#rig-title").textContent, "imported-rig");
-
-  // Make an editable copy: factory already exists in the browser, so the copy is renamed.
-  folderButton("launch/factory/rig.yaml").click();
-  [...$$("#panel button")].find((b) => b.textContent === "Make an editable copy").click();
-  assert.equal($("#rig-title").textContent, "factory-copy");
-  assert.ok($$(".port").length > 0, "the copy is editable");
-  const saved = JSON.parse(w.localStorage.getItem("openrig-rig-editor.v1"));
-  assert.ok(saved.rigs.some((r) => r.spec.name === "factory-copy"));
-
-  // The last opened folder rig reopens after a reload.
-  folderButton("launch/factory/rig.yaml").click();
-  const storageCopy = {};
-  for (let i = 0; i < w.localStorage.length; i++) storageCopy[w.localStorage.key(i)] = w.localStorage.getItem(w.localStorage.key(i));
+test("opened without the server, the page says how to run it", async () => {
+  const { w, $, errors } = await load({ withFetch: false });
+  assert.match($("#running-list").textContent, /docker compose up/);
+  assert.deepEqual(realErrors(errors), []);
   w.close();
-  const w2 = await load(storageCopy, folders);
-  await tick();
-  assert.equal(w2.document.querySelector("#rig-title").textContent, "factory (view only)");
-  w2.close();
-
-  assert.deepEqual(errors.filter((e) => !e.startsWith("Not implemented: navigation")), [], "no script errors");
 });

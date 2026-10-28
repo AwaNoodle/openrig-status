@@ -1,7 +1,14 @@
-# Rig Editor
+# OpenRig Install Viewer
 
-A browser editor for OpenRig rig specs. View the rigs in your OpenRig folders, and create
-or edit your own rigs in the browser.
+A read-only view of the local OpenRig install:
+
+- **Running rigs**: the rigs the OpenRig daemon has, drawn with their pods, members and links,
+  and each seat's status (working, idle, waiting for input, needs attention, stopped). Click a
+  seat for its session, startup state, queue work, latest error and attach command.
+- **Definitions**: the rig specs in OpenRig's spec folders, checked against the RigSpec rules.
+
+Status is read when the page loads and when you press **Refresh**; it does not update by itself.
+Nothing in the page changes a rig.
 
 ## Run in Docker
 
@@ -10,9 +17,15 @@ mkdir -p ~/.openrig/specs   # first time only, if it does not exist yet
 docker compose up -d --build
 ```
 
-Then open http://127.0.0.1:8080 (or http://localhost:8080; other host names are refused). Stop it with `docker compose down`.
+Then open http://127.0.0.1:8080 (or http://localhost:8080; other host names are refused).
+Stop it with `docker compose down`.
 
-Two folders are mounted **read-only** and listed in the sidebar:
+The OpenRig daemon must be running on this machine (`rig daemon start`). The container reaches it
+at `host.docker.internal:7433`; set `OPENRIG_DAEMON_URL` if yours uses another port (see
+`~/.openrig/daemon.json`). Only read requests are sent, and resume tokens and captured terminal
+text from the daemon are not passed to the page.
+
+Two definition folders are mounted **read-only**:
 
 | Sidebar section | Host folder (default) | Override with |
 |---|---|---|
@@ -28,15 +41,8 @@ OPENRIG_BUILTIN_RIGS_DIR="$(npm root -g)/@openrig/cli/daemon/specs/rigs" docker 
 Both folders must exist; Docker refuses to start rather than creating them. Use
 `RIG_EDITOR_PORT` to change the port. The page is only published on 127.0.0.1.
 
-Any YAML file in those folders with a `pods` list is shown as a rig. Reload the page to
-pick up changes to the files. Folder rigs are view-only: use **Make an editable copy** to
-edit one in the browser, then **YAML → Download** to save it as a spec file.
-
-## Rigs in the browser
-
-Rigs you create or copy are saved in the browser's local storage, seeded with OpenRig's
-example rigs. Opening `index.html` directly (without Docker) works too, without the
-folder sections.
+Any YAML file in those folders with a `pods` list is shown as a definition. The **YAML** tab shows
+a rig's spec, with Copy and Download.
 
 ## Development
 
@@ -45,5 +51,6 @@ npm install
 npm test
 ```
 
-`node server/server.js` runs the server locally; set `RIG_FOLDERS` to a JSON list such as
+`node server/server.js` runs the server locally. Set `OPENRIG_DAEMON_URL` (for example
+`http://127.0.0.1:7433`) and `RIG_FOLDERS` to a JSON list such as
 `[{"id":"library","label":"Spec library","path":"/abs/path"}]`.

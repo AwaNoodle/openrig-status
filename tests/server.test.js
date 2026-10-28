@@ -1,4 +1,5 @@
 const test = require("node:test");
+const http = require("http");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
@@ -116,7 +117,7 @@ test("server serves the app files and the scanned rigs", async () => {
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-type"), /text\/html/);
     assert.match(page.headers.get("content-security-policy"), /script-src 'self'/);
-    assert.match(await page.text(), /<title>Rig Editor<\/title>/);
+    assert.match(await page.text(), /<title>OpenRig Install<\/title>/);
     for (const route of Object.keys(APP_FILES)) {
       assert.equal((await fetch(`${base}${route}`)).status, 200, route);
     }
@@ -136,7 +137,6 @@ test("server refuses anything outside the app file list", async () => {
 });
 
 test("server refuses requests for other host names (DNS rebinding, Docker review finding 2)", async () => {
-  const http = require("http");
   await withServer([], async (base) => {
     const port = new URL(base).port;
     const get = (host) =>
@@ -162,4 +162,25 @@ test("server refuses requests for other host names (DNS rebinding, Docker review
     });
     assert.equal(noHost, "HTTP/1.1 421 Misdirected Request");
   });
+});
+
+test("server reports the local install from the daemon", async () => {
+  const daemonServer = http.createServer((req, res) => {
+    if (req.url === "/api/ps") return res.end(JSON.stringify([{ rigId: "R1", name: "starter", status: "running" }]));
+    if (req.url === "/api/rigs/R1/spec") return res.end('version: "0.2"\nname: starter\npods: []\n');
+    if (req.url === "/api/rigs/R1/nodes") return res.end("[]");
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => daemonServer.listen(0, "127.0.0.1", resolve));
+  const daemonUrl = `http://127.0.0.1:${daemonServer.address().port}`;
+  const server = createServer({ appDir: REPO, folders: [], daemonUrl });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const install = await (await fetch(`http://127.0.0.1:${server.address().port}/api/install`)).json();
+    assert.equal(install.daemon.ok, true);
+    assert.deepEqual(install.rigs.map((r) => [r.name, r.spec.name]), [["starter", "starter"]]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => daemonServer.close(resolve));
+  }
 });

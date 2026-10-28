@@ -1,8 +1,8 @@
 {
-  "name": "rig-editor",
-  "version": "0.2.0",
+  "name": "openrig-install-viewer",
+  "version": "0.3.0",
   "private": true,
-  "description": "Browser editor for viewing, updating and creating OpenRig rig specs",
+  "description": "Read-only view of the local OpenRig install: running rigs with seat status, and rig definitions",
   "scripts": {
     "test": "node --test \"tests/*.test.js\""
   },

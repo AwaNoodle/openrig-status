@@ -1,8 +1,5 @@
-// Pure model for OpenRig rig specs (RigSpec 0.2, pod-aware). The rig object
-// is the spec itself, so fields this editor does not know (startup blocks,
-// env, ...) are kept as they are. Every function returns a new rig and leaves
-// its input untouched. Edits that can fail return { rig, error }; on error the
-// original rig comes back unchanged.
+// Read-only model for OpenRig rig specs (RigSpec 0.2, pod-aware): lookups,
+// the list of links, and validation. Nothing here changes a rig.
 // Rules follow docs/reference/rig-spec.md and edge-types.md in @openrig/cli.
 (function (root) {
   "use strict";
@@ -10,33 +7,17 @@
   const EDGE_KINDS = ["delegates_to", "spawned_by", "can_observe", "collaborates_with", "escalates_to"];
   const RUNTIMES = ["claude-code", "codex", "pi", "omp", "terminal", "stub"];
   const RESTORE_POLICIES = ["resume_if_possible", "relaunch_fresh", "checkpoint_only"];
-  const TERMINAL = { runtime: "terminal", agent_ref: "builtin:terminal", profile: "none" };
 
   // Pod and member ids: no dots (they separate pod.member) and no @ (it
   // separates the seat from the rig name in session addresses).
   const SEAT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
   const RIG_NAME = /^[A-Za-z0-9][A-Za-z0-9_.@-]*$/;
 
-  const MEMBER_KEY_ORDER = ["id", "label", "agent_ref", "runtime", "model", "profile", "cwd", "restore_policy"];
-  const OPTIONAL_MEMBER_FIELDS = ["label", "model", "restore_policy"];
-
-  const clone = (value) => JSON.parse(JSON.stringify(value));
-
   // OpenRig file paths (culture_file, startup files) must be relative and
   // must not climb out with "..".
   function isSafeRelativePath(path) {
     if (typeof path !== "string" || path === "" || path.startsWith("/")) return false;
     return !path.split("/").includes("..");
-  }
-  const ok = (rig) => ({ rig, error: null });
-
-  function createRig(name) {
-    return {
-      version: "0.2",
-      name,
-      pods: [{ id: "dev", label: "Development", members: [], edges: [] }],
-      edges: [],
-    };
   }
 
   // ---------- lookups ----------
@@ -78,249 +59,6 @@
       result.push({ key: edgeKey(e.kind, e.from, e.to), kind: e.kind, from: e.from, to: e.to, podId: null });
     }
     return result;
-  }
-
-  // First of base, base-2, base-3 ... not in taken.
-  function uniqueId(base, taken) {
-    if (!taken.includes(base)) return base;
-    let n = 2;
-    while (taken.includes(`${base}-${n}`)) n++;
-    return `${base}-${n}`;
-  }
-
-  // ---------- rig ----------
-
-  function updateRigInfo(rig, patch) {
-    const next = clone(rig);
-    if ("name" in patch) {
-      const name = String(patch.name).trim();
-      if (!RIG_NAME.test(name)) {
-        return { rig, error: "Rig name must start with a letter or digit and use only letters, digits, - _ . @" };
-      }
-      next.name = name;
-    }
-    for (const field of ["summary", "culture_file"]) {
-      if (field in patch) {
-        const value = String(patch[field]).trim();
-        if (field === "culture_file" && value !== "" && !isSafeRelativePath(value)) {
-          return { rig, error: "Culture file must be a relative path inside the rig folder (no .. and not absolute)" };
-        }
-        if (value === "") delete next[field];
-        else next[field] = value;
-      }
-    }
-    return ok(orderRig(next));
-  }
-
-  function orderRig(rig) {
-    const order = ["version", "name", "summary", "culture_file"];
-    const result = {};
-    for (const key of order) if (key in rig) result[key] = rig[key];
-    for (const key of Object.keys(rig)) if (!(key in result) && key !== "pods" && key !== "edges") result[key] = rig[key];
-    result.pods = rig.pods;
-    result.edges = rig.edges || [];
-    return result;
-  }
-
-  // ---------- pods ----------
-
-  function checkSeatId(id, what) {
-    if (!SEAT_ID.test(id)) {
-      return `${what} id must start with a letter or digit and use only letters, digits, - and _ (no dots or @)`;
-    }
-    return null;
-  }
-
-  function addPod(rig, { id, label }) {
-    const podId = String(id).trim();
-    const error = checkSeatId(podId, "Pod");
-    if (error) return { rig, error };
-    if (findPod(rig, podId)) return { rig, error: `A pod called ${podId} already exists` };
-    const podLabel = String(label || "").trim() || podId;
-    const next = clone(rig);
-    next.pods.push({ id: podId, label: podLabel, members: [], edges: [] });
-    return ok(next);
-  }
-
-  function updatePod(rig, podId, patch) {
-    const pod = findPod(rig, podId);
-    if (!pod) return { rig, error: "Pod not found" };
-    const next = clone(rig);
-    const target = findPod(next, podId);
-
-    if ("label" in patch) {
-      const label = String(patch.label).trim();
-      if (label === "") return { rig, error: "Pod label cannot be empty" };
-      target.label = label;
-    }
-    if ("summary" in patch) {
-      const summary = String(patch.summary).trim();
-      if (summary === "") delete target.summary;
-      else target.summary = summary;
-    }
-    const newPodId = "id" in patch ? String(patch.id).trim() : podId;
-    if (newPodId !== podId) {
-      const newId = newPodId;
-      const error = checkSeatId(newId, "Pod");
-      if (error) return { rig, error };
-      if (findPod(rig, newId)) return { rig, error: `A pod called ${newId} already exists` };
-      target.id = newId;
-      const rename = (q) => (splitQualified(q).podId === podId ? qualify(newId, splitQualified(q).memberId) : q);
-      next.edges = (next.edges || []).map((e) => ({ ...e, from: rename(e.from), to: rename(e.to) }));
-    }
-    return { rig: next, error: null, id: newPodId };
-  }
-
-  function removePod(rig, podId) {
-    const next = clone(rig);
-    next.pods = next.pods.filter((p) => p.id !== podId);
-    next.edges = (next.edges || []).filter(
-      (e) => splitQualified(e.from).podId !== podId && splitQualified(e.to).podId !== podId
-    );
-    return next;
-  }
-
-  // ---------- members ----------
-
-  function orderMember(member) {
-    const result = {};
-    for (const key of MEMBER_KEY_ORDER) if (key in member) result[key] = member[key];
-    for (const key of Object.keys(member)) if (!(key in result)) result[key] = member[key];
-    return result;
-  }
-
-  function addMember(rig, podId, fields = {}) {
-    const pod = findPod(rig, podId);
-    if (!pod) return { rig, error: "Pod not found" };
-    const id = String(fields.id || "").trim();
-    const error = checkSeatId(id, "Member");
-    if (error) return { rig, error };
-    if (pod.members.some((m) => m.id === id)) return { rig, error: `${podId} already has a member called ${id}` };
-    const runtime = fields.runtime || "claude-code";
-    const member =
-      runtime === "terminal"
-        ? { id, ...TERMINAL, cwd: "." }
-        : { id, agent_ref: `local:agents/${id}`, runtime, profile: "default", cwd: "." };
-    const next = clone(rig);
-    findPod(next, podId).members.push(orderMember(member));
-    return ok(next);
-  }
-
-  function updateMember(rig, qualified, patch) {
-    const { podId, memberId } = splitQualified(qualified);
-    const existing = findMember(rig, qualified);
-    if (!existing) return { rig, error: "Member not found" };
-    const next = clone(rig);
-    const pod = findPod(next, podId);
-    const member = pod.members.find((m) => m.id === memberId);
-
-    for (const field of ["agent_ref", "profile", "cwd"]) {
-      if (field in patch) {
-        const value = String(patch[field]).trim();
-        if (value === "") return { rig, error: `${field} is required` };
-        member[field] = value;
-      }
-    }
-    for (const field of OPTIONAL_MEMBER_FIELDS) {
-      if (field in patch) {
-        const value = String(patch[field]).trim();
-        if (value === "") delete member[field];
-        else member[field] = value;
-      }
-    }
-    if ("restore_policy" in member && !RESTORE_POLICIES.includes(member.restore_policy)) {
-      return { rig, error: `restore_policy must be one of ${RESTORE_POLICIES.join(", ")}` };
-    }
-    if ("runtime" in patch && patch.runtime !== existing.runtime) {
-      if (!RUNTIMES.includes(patch.runtime)) return { rig, error: `Unknown runtime ${patch.runtime}` };
-      member.runtime = patch.runtime;
-      if (patch.runtime === "terminal") {
-        Object.assign(member, TERMINAL);
-      } else if (existing.runtime === "terminal") {
-        // Leaving terminal: replace the terminal-only values with agent defaults.
-        if (member.agent_ref === TERMINAL.agent_ref) member.agent_ref = `local:agents/${memberId}`;
-        if (member.profile === TERMINAL.profile) member.profile = "default";
-      }
-    }
-    const newMemberId = "id" in patch ? String(patch.id).trim() : memberId;
-    if (newMemberId !== memberId) {
-      const newId = newMemberId;
-      const error = checkSeatId(newId, "Member");
-      if (error) return { rig, error };
-      if (pod.members.some((m) => m.id === newId)) return { rig, error: `${podId} already has a member called ${newId}` };
-      member.id = newId;
-      pod.edges = (pod.edges || []).map((e) => ({
-        ...e,
-        from: e.from === memberId ? newId : e.from,
-        to: e.to === memberId ? newId : e.to,
-      }));
-      const oldQ = qualify(podId, memberId);
-      const newQ = qualify(podId, newId);
-      next.edges = (next.edges || []).map((e) => ({
-        ...e,
-        from: e.from === oldQ ? newQ : e.from,
-        to: e.to === oldQ ? newQ : e.to,
-      }));
-    }
-    const index = pod.members.indexOf(member);
-    pod.members[index] = orderMember(member);
-    return { rig: next, error: null, id: newMemberId };
-  }
-
-  function removeMember(rig, qualified) {
-    const { podId, memberId } = splitQualified(qualified);
-    const next = clone(rig);
-    const pod = findPod(next, podId);
-    if (!pod) return next;
-    pod.members = pod.members.filter((m) => m.id !== memberId);
-    pod.edges = (pod.edges || []).filter((e) => e.from !== memberId && e.to !== memberId);
-    next.edges = (next.edges || []).filter((e) => e.from !== qualified && e.to !== qualified);
-    return next;
-  }
-
-  // ---------- edges ----------
-
-  // Same-pod edges are stored on the pod with bare member ids; cross-pod
-  // edges on the rig with pod.member ids, as the spec requires.
-  function addEdge(rig, kind, from, to) {
-    if (!EDGE_KINDS.includes(kind)) return { rig, error: `Unknown edge kind ${kind}` };
-    if (!findMember(rig, from) || !findMember(rig, to)) return { rig, error: "Member not found" };
-    if (from === to) return { rig, error: "A member cannot link to itself" };
-    const key = edgeKey(kind, from, to);
-    if (listEdges(rig).some((e) => e.key === key)) {
-      return { rig, error: `${from} already ${kind} ${to}` };
-    }
-    const next = clone(rig);
-    const a = splitQualified(from);
-    const b = splitQualified(to);
-    if (a.podId === b.podId) {
-      const pod = findPod(next, a.podId);
-      pod.edges = pod.edges || [];
-      pod.edges.push({ kind, from: a.memberId, to: b.memberId });
-    } else {
-      next.edges = next.edges || [];
-      next.edges.push({ kind, from, to });
-    }
-    return ok(next);
-  }
-
-  function removeEdge(rig, key) {
-    const next = clone(rig);
-    for (const pod of next.pods) {
-      pod.edges = (pod.edges || []).filter(
-        (e) => edgeKey(e.kind, qualify(pod.id, e.from), qualify(pod.id, e.to)) !== key
-      );
-    }
-    next.edges = (next.edges || []).filter((e) => edgeKey(e.kind, e.from, e.to) !== key);
-    return next;
-  }
-
-  function updateEdgeKind(rig, key, kind) {
-    const edge = listEdges(rig).find((e) => e.key === key);
-    if (!edge) return { rig, error: "Link not found" };
-    if (edge.kind === kind) return ok(rig);
-    const result = addEdge(removeEdge(rig, key), kind, edge.from, edge.to);
-    return result.error ? { rig, error: result.error } : result;
   }
 
   // ---------- validation ----------
@@ -486,23 +224,11 @@
     EDGE_KINDS,
     RUNTIMES,
     RESTORE_POLICIES,
-    createRig,
     qualify,
     splitQualified,
     findPod,
     findMember,
     listEdges,
-    uniqueId,
-    updateRigInfo,
-    addPod,
-    updatePod,
-    removePod,
-    addMember,
-    updateMember,
-    removeMember,
-    addEdge,
-    removeEdge,
-    updateEdgeKind,
     findLaunchCycle,
     validateRig,
     rigHints,

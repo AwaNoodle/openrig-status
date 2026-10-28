@@ -1,12 +1,14 @@
-// Serves the rig editor and the rig specs found in the configured folders.
-// Read-only: it never writes to the folders. Folders are re-scanned on each
-// request, so reloading the page shows the current files.
+// Serves the rig viewer, the rig definitions found in the configured folders
+// (/api/rigs) and the rigs the local OpenRig daemon has (/api/install).
+// Read-only: it never writes to the folders or changes the daemon. Both are
+// read again on each request, so reloading or Refresh shows the current state.
 "use strict";
 
 const http = require("http");
 const fs = require("fs/promises");
 const path = require("path");
 const { scanFolders, parseFolderConfig } = require("./rig-folders.js");
+const { readInstall } = require("./daemon.js");
 
 const APP_FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -16,8 +18,7 @@ const APP_FILES = {
   "/rig-model.js": ["rig-model.js", "text/javascript; charset=utf-8"],
   "/rig-yaml.js": ["rig-yaml.js", "text/javascript; charset=utf-8"],
   "/rig-layout.js": ["rig-layout.js", "text/javascript; charset=utf-8"],
-  "/rig-storage.js": ["rig-storage.js", "text/javascript; charset=utf-8"],
-  "/rig-examples.js": ["rig-examples.js", "text/javascript; charset=utf-8"],
+  "/rig-status.js": ["rig-status.js", "text/javascript; charset=utf-8"],
 };
 
 const SECURITY_HEADERS = {
@@ -43,7 +44,7 @@ function send(res, status, type, body, extra = {}) {
   res.end(body);
 }
 
-function createServer({ appDir, folders, limits }) {
+function createServer({ appDir, folders, limits, daemonUrl }) {
   return http.createServer(async (req, res) => {
     if (!isLocalHost(req.headers.host)) {
       return send(res, 421, "text/plain; charset=utf-8", "Open the editor at http://127.0.0.1 or http://localhost");
@@ -61,6 +62,10 @@ function createServer({ appDir, folders, limits }) {
     try {
       if (pathname === "/api/health") {
         return send(res, 200, "application/json", JSON.stringify({ ok: true }), { "Cache-Control": "no-store" });
+      }
+      if (pathname === "/api/install") {
+        const result = await readInstall(daemonUrl);
+        return send(res, 200, "application/json", JSON.stringify(result), { "Cache-Control": "no-store" });
       }
       if (pathname === "/api/rigs") {
         const result = await scanFolders(folders, limits);
@@ -81,10 +86,12 @@ if (require.main === module) {
   const folders = parseFolderConfig(process.env.RIG_FOLDERS);
   const port = Number(process.env.PORT || 8080);
   const host = process.env.HOST || "0.0.0.0";
-  const server = createServer({ appDir: path.join(__dirname, ".."), folders });
+  const daemonUrl = process.env.OPENRIG_DAEMON_URL || "";
+  const server = createServer({ appDir: path.join(__dirname, ".."), folders, daemonUrl });
   server.listen(port, host, () => {
     console.log(`Rig editor on http://${host}:${port}`);
     for (const f of folders) console.log(`  ${f.label}: ${f.path}`);
+    console.log(`  OpenRig daemon: ${daemonUrl || "(not set)"}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on("SIGTERM", stop);
