@@ -368,6 +368,26 @@
     }
   }
 
+  // Rigs read from files can have any shape. Returns why a spec cannot be
+  // drawn at all (no pods list, a pod without an id or members list, a member
+  // without an id), or null when it can. Other problems come from validateRig.
+  function shapeProblem(rig) {
+    const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    if (!isObj(rig) || !Array.isArray(rig.pods)) return "The file has no pods list";
+    for (const [i, pod] of rig.pods.entries()) {
+      if (!isObj(pod) || typeof pod.id !== "string") return `Pod ${i + 1} has no id`;
+      if (!Array.isArray(pod.members)) return `Pod ${pod.id} has no members list`;
+      if ("edges" in pod && !Array.isArray(pod.edges)) return `Pod ${pod.id} edges is not a list`;
+      for (const [j, m] of pod.members.entries()) {
+        if (!isObj(m) || typeof m.id !== "string") return `Member ${j + 1} of pod ${pod.id} has no id`;
+      }
+      for (const e of pod.edges || []) if (!isObj(e)) return `Pod ${pod.id} has an edge that is not a mapping`;
+    }
+    if ("edges" in rig && !Array.isArray(rig.edges)) return "The rig's edges is not a list";
+    for (const e of rig.edges || []) if (!isObj(e) || typeof e.from !== "string" || typeof e.to !== "string") return "A cross-pod edge is missing from or to";
+    return null;
+  }
+
   // Things OpenRig accepts but that are probably unfinished.
   function rigHints(rig) {
     return (rig.pods || [])
@@ -467,6 +487,7 @@
     findLaunchCycle,
     validateRig,
     rigHints,
+    shapeProblem,
   };
 
   if (typeof module !== "undefined" && module.exports) {

@@ -36,6 +36,7 @@
     deleteRig: $("delete-rig"),
     restoreExamples: $("restore-examples"),
     storageStatus: $("storage-status"),
+    folderList: $("folder-list"),
     rigTitle: $("rig-title"),
     problemBadge: $("problem-badge"),
     addPod: $("add-pod"),
@@ -77,7 +78,14 @@
     drag: null,
     justDragged: false,
     lastPoint: null,
+    // Rigs read from mounted folders (when served by server/server.js).
+    folders: [],
+    foldersError: null,
+    // Set while a folder rig is open; folder rigs are view-only.
+    folderView: null, // { folderId, path, label, shapeError }
   };
+
+  const readOnly = () => state.folderView !== null;
 
   let toastTimer = null;
 
@@ -159,6 +167,7 @@
     const record = id && store.get(id);
     state.selected = null;
     state.linkFrom = null;
+    state.folderView = null;
     if (!record) {
       state.recordId = null;
       state.rig = null;
@@ -177,7 +186,49 @@
     el.canvas.scrollTo(0, 0);
   }
 
+  function folderKey(folderId, path) {
+    return `folder:${folderId}:${path}`;
+  }
+
+  // Opens a rig from a mounted folder, view-only. Pod positions are laid
+  // out fresh and kept only while it is open.
+  function openFolderRig(folderId, path) {
+    const folder = state.folders.find((f) => f.id === folderId);
+    const entry = folder && folder.rigs.find((r) => r.path === path);
+    if (!entry) return;
+    state.selected = null;
+    state.linkFrom = null;
+    state.recordId = null;
+    const shapeError = M.shapeProblem(entry.spec);
+    state.folderView = { folderId, path, label: folder.label, shapeError };
+    state.rig = entry.spec;
+    state.layout = shapeError ? {} : L.completeLayout(entry.spec, {}, canvasWidth());
+    remember(folderKey(folderId, path));
+    render();
+    el.canvas.scrollTo(0, 0);
+  }
+
+  function loadFolders() {
+    // Opened as a file (no server) there are no folders to load.
+    if (!/^https?:$/.test(window.location.protocol) || typeof window.fetch !== "function") return Promise.resolve();
+    return window
+      .fetch("api/rigs", { cache: "no-store" })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        state.folders = Array.isArray(data.folders) ? data.folders : [];
+        state.foldersError = null;
+      })
+      .catch((err) => {
+        state.folders = [];
+        state.foldersError = `Could not load rigs from folders (${err.message})`;
+      });
+  }
+
   function commit(rig, layout) {
+    if (readOnly()) return render();
     state.rig = rig;
     if (layout) state.layout = layout;
     store.save(state.recordId, { spec: state.rig, layout: state.layout });
@@ -211,6 +262,7 @@
   }
 
   function duplicateRig() {
+    if (readOnly()) return copyFolderRig();
     const record = state.recordId && store.get(state.recordId);
     if (!record) return;
     const spec = { ...record.spec, name: M.uniqueId(`${record.spec.name}-copy`, rigNames()) };
@@ -219,8 +271,18 @@
     showToast(`Created ${spec.name}`);
   }
 
+  // Saves the open folder rig in the browser, where it can be edited.
+  function copyFolderRig() {
+    if (!state.folderView || state.folderView.shapeError) return;
+    const names = rigNames();
+    const name = names.includes(state.rig.name) ? M.uniqueId(`${state.rig.name}-copy`, names) : state.rig.name;
+    const copy = store.create({ ...state.rig, name }, state.layout);
+    openRig(copy.id);
+    showToast(`Saved an editable copy as ${name} in this browser`);
+  }
+
   function deleteRig() {
-    if (!state.rig) return;
+    if (!state.rig || readOnly()) return;
     if (!window.confirm(`Delete the rig "${state.rig.name}" from this browser? This cannot be undone.`)) return;
     store.remove(state.recordId);
     const next = store.list()[0];
@@ -319,6 +381,7 @@
   // ---------- link actions ----------
 
   function startLinking(qualified) {
+    if (readOnly()) return;
     state.linkFrom = qualified;
     state.selected = null;
     render();
@@ -367,7 +430,7 @@
 
   function deleteSelected() {
     const sel = state.selected;
-    if (!sel || !state.rig) return;
+    if (!sel || !state.rig || readOnly()) return;
     if (sel.kind === "member") deleteMember(sel.id);
     else if (sel.kind === "edge") {
       state.selected = null;
@@ -400,8 +463,11 @@
         )
       );
     }
-    el.duplicateRig.disabled = !state.rig;
-    el.deleteRig.disabled = !state.rig;
+    el.duplicateRig.disabled = !state.rig || Boolean(state.folderView && state.folderView.shapeError);
+    el.duplicateRig.textContent = readOnly() ? "Copy" : "Duplicate";
+    el.duplicateRig.title = readOnly() ? "Save an editable copy in this browser" : "Duplicate this rig";
+    el.deleteRig.disabled = !state.rig || readOnly();
+    renderFolders();
 
     const { persistent, recovered } = store.status;
     el.storageStatus.className = "storage-status" + (persistent && !recovered ? "" : " warning");
@@ -415,12 +481,62 @@
     }
   }
 
+  function renderFolders() {
+    el.folderList.replaceChildren();
+    if (state.foldersError) {
+      el.folderList.append(h("p", { class: "storage-status warning", text: state.foldersError }));
+    }
+    for (const folder of state.folders) {
+      const section = h("section", { class: "folder" }, h("h2", { text: folder.label }));
+      if (folder.error) {
+        section.append(h("p", { class: "storage-status warning", text: folder.error }));
+      } else if (folder.rigs.length === 0 && folder.errors.length === 0) {
+        section.append(h("p", { class: "note", text: "No rig specs found." }));
+      }
+      const list = h("ul", { class: "rig-list" });
+      for (const entry of folder.rigs) {
+        const active = state.folderView && state.folderView.folderId === folder.id && state.folderView.path === entry.path;
+        const name = entry.spec && typeof entry.spec.name === "string" ? entry.spec.name : "(no name)";
+        list.append(
+          h(
+            "li",
+            {},
+            h(
+              "button",
+              {
+                type: "button",
+                class: active ? "active" : "",
+                "aria-current": active ? "true" : null,
+                title: entry.path,
+                onclick: () => openFolderRig(folder.id, entry.path),
+              },
+              name,
+              h("span", { class: "rig-meta", text: entry.path })
+            )
+          )
+        );
+      }
+      section.append(list);
+      if (folder.errors.length) {
+        section.append(h("ul", { class: "folder-errors" }, folder.errors.map((e) => h("li", { text: `${e.path}: ${e.error}` }))));
+      }
+      if (folder.truncated) {
+        section.append(h("p", { class: "note", text: "Stopped after the first 2000 YAML files." }));
+      }
+      el.folderList.append(section);
+    }
+  }
+
   function renderToolbar(problems) {
-    el.addPod.disabled = !state.rig;
-    el.rigTitle.textContent = state.rig ? state.rig.name : "No rig open";
+    el.addPod.disabled = !state.rig || readOnly();
+    el.linkKind.disabled = readOnly();
+    el.rigTitle.textContent = state.rig ? `${typeof state.rig.name === "string" ? state.rig.name : "(no name)"}${readOnly() ? " (view only)" : ""}` : "No rig open";
     if (!state.rig) {
       el.problemBadge.textContent = "";
       el.problemBadge.className = "badge";
+    } else if (state.folderView && state.folderView.shapeError) {
+      el.problemBadge.textContent = "Cannot draw";
+      el.problemBadge.className = "badge bad";
     } else if (problems.length === 0) {
       el.problemBadge.textContent = "Valid spec";
       el.problemBadge.className = "badge ok";
@@ -454,6 +570,12 @@
     if (!state.rig) {
       el.empty.hidden = false;
       el.empty.textContent = "No rig open. Create one or restore the examples on the left.";
+      el.linkLayer.replaceChildren();
+      return;
+    }
+    if (state.folderView && state.folderView.shapeError) {
+      el.empty.hidden = false;
+      el.empty.textContent = `This file cannot be drawn: ${state.folderView.shapeError}.`;
       el.linkLayer.replaceChildren();
       return;
     }
@@ -528,7 +650,9 @@
         },
         h("div", { class: "member-name", text: member.label || member.id }),
         h("div", { class: "member-sub", text: `${member.label ? member.id + " · " : ""}${member.runtime}${member.model ? " · " + member.model : ""}` }),
-        h("button", {
+        readOnly()
+          ? null
+          : h("button", {
           type: "button",
           class: "port",
           "aria-label": `Add a link from ${qualified}`,
@@ -585,7 +709,9 @@
   function renderLinks() {
     el.linkLayer.replaceChildren();
     if (!state.rig) return;
-    const edges = M.listEdges(state.rig);
+    // Folder files can have links to members that do not exist; those are
+    // listed as problems and not drawn.
+    const edges = M.listEdges(state.rig).filter((e) => M.findMember(state.rig, e.from) && M.findMember(state.rig, e.to));
     const pairCount = new Map();
     const pairIndex = new Map();
     const pairOf = (e) => [e.from, e.to].sort().join("|");
@@ -672,11 +798,17 @@
       input = h("input", { id, type: "text", "data-key": key, placeholder, spellcheck: "false" });
       input.value = value || "";
     }
+    if (readOnly()) input.disabled = true;
     input.addEventListener("change", () => {
       const next = input.value;
       setTimeout(() => onCommit(next), 0);
     });
     return h("label", { class: "field", for: id }, h("span", { text: label }), input, note ? h("div", { class: "note", text: note }) : null);
+  }
+
+  // A button that changes the rig; left out for view-only folder rigs.
+  function editButton(attrs) {
+    return readOnly() ? null : h("button", { type: "button", ...attrs });
   }
 
   function readonly(label, value) {
@@ -731,7 +863,7 @@
         { class: "list" },
         rig.pods.map((p) => h("li", { onclick: () => select("pod", p.id) }, `${p.label} (${p.id}), ${p.members.length} member${p.members.length === 1 ? "" : "s"}`))
       ),
-      h("div", { class: "actions" }, h("button", { type: "button", onclick: addPod, text: "Add pod" })),
+      h("div", { class: "actions" }, editButton({ onclick: addPod, text: "Add pod" })),
     ];
   }
 
@@ -753,8 +885,8 @@
       h(
         "div",
         { class: "actions" },
-        h("button", { type: "button", onclick: () => addMember(podId), text: "Add member" }),
-        h("button", { type: "button", class: "danger", onclick: () => deletePod(podId), text: "Delete pod" })
+        editButton({ onclick: () => addMember(podId), text: "Add member" }),
+        editButton({ class: "danger", onclick: () => deletePod(podId), text: "Delete pod" })
       ),
     ];
   }
@@ -802,7 +934,7 @@
       }),
       h("h2", { text: "Links" }),
       h("ul", { class: "list" }, edges.length ? edges.map(edgeListItem) : h("li", { class: "empty", text: "No links. Use the port on the canvas." })),
-      h("div", { class: "actions" }, h("button", { type: "button", class: "danger", onclick: () => deleteMember(qualified), text: "Delete member" })),
+      h("div", { class: "actions" }, editButton({ class: "danger", onclick: () => deleteMember(qualified), text: "Delete member" })),
     ];
   }
 
@@ -830,8 +962,7 @@
       h(
         "div",
         { class: "actions" },
-        h("button", {
-          type: "button",
+        editButton({
           class: "danger",
           text: "Delete link",
           onclick: () => {
@@ -852,7 +983,12 @@
         h("button", { type: "button", text: "Copy", onclick: () => copyText(text) }),
         h("button", { type: "button", text: "Download", onclick: () => downloadText(`${state.rig.name}.yaml`, text) })
       ),
-      h("p", { class: "note", text: "Launch with rig up <file>. Pod positions are editor-only and not in the spec." }),
+      h("p", {
+        class: "note",
+        text: readOnly()
+          ? "The spec as the editor reads it. Comments and formatting in the file are not shown."
+          : "Launch with rig up <file>. Pod positions are editor-only and not in the spec.",
+      }),
       h("pre", { class: "yaml", text }),
     ];
   }
@@ -920,6 +1056,20 @@
       el.panel.append(h("p", { class: "note", text: "Open a rig from the list, or create a new one." }));
       return;
     }
+    if (state.folderView) {
+      el.panel.append(
+        h(
+          "div",
+          { class: "folder-banner" },
+          h("strong", { text: "View only" }),
+          h("div", { class: "note", text: `${state.folderView.label}: ${state.folderView.path}` }),
+          state.folderView.shapeError
+            ? h("div", { class: "note", text: `This file cannot be drawn: ${state.folderView.shapeError}.` })
+            : h("button", { type: "button", text: "Make an editable copy", onclick: copyFolderRig })
+        )
+      );
+      if (state.folderView.shapeError) return;
+    }
     const sel = state.selected;
     let content;
     if (state.tab === "yaml") content = yamlPanel();
@@ -956,7 +1106,9 @@
 
   function render() {
     checkSelection();
-    const problems = state.rig ? M.validateRig(state.rig) : [];
+    // A folder file that cannot be drawn is not validated either.
+    const drawable = state.rig && !(state.folderView && state.folderView.shapeError);
+    const problems = drawable ? M.validateRig(state.rig) : [];
     renderSidebar();
     renderToolbar(problems);
     if (state.drag) {
@@ -1000,7 +1152,7 @@
     state.drag = null;
     if (drag.moved) {
       state.justDragged = true;
-      store.save(state.recordId, { layout: state.layout });
+      if (!readOnly()) store.save(state.recordId, { layout: state.layout });
       render();
     }
   }
@@ -1075,5 +1227,17 @@
   renderLegend();
   const records = store.list();
   const last = recall();
-  openRig(records.some((r) => r.id === last) ? last : records.length ? records[0].id : null);
+  const firstStored = records.length ? records[0].id : null;
+  openRig(records.some((r) => r.id === last) ? last : firstStored);
+  // Folder rigs arrive after the page is drawn; reopen the last one if it
+  // was a folder rig that is still there.
+  loadFolders().then(() => {
+    const reopen =
+      last &&
+      state.folders
+        .flatMap((f) => f.rigs.map((r) => ({ folderId: f.id, path: r.path })))
+        .find((r) => folderKey(r.folderId, r.path) === last);
+    if (reopen) openFolderRig(reopen.folderId, reopen.path);
+    else render();
+  });
 })();

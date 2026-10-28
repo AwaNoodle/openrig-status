@@ -20,7 +20,7 @@ class RepoLoader extends ResourceLoader {
   }
 }
 
-async function load(savedStorage) {
+async function load(savedStorage, folderResponse) {
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
   vc.on("error", (e) => errors.push(String(e)));
@@ -37,6 +37,13 @@ async function load(savedStorage) {
       window.URL.createObjectURL = () => "blob:x";
       window.URL.revokeObjectURL = () => {};
       window.addEventListener("error", (e) => errors.push(e.message));
+      if (folderResponse) {
+        // Stands in for server/server.js's /api/rigs.
+        window.fetch = (url) => {
+          window.fetchedUrl = url;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(folderResponse))) });
+        };
+      }
       if (savedStorage) for (const [k, v] of Object.entries(savedStorage)) window.localStorage.setItem(k, v);
     },
   });
@@ -270,4 +277,100 @@ test("editing journey: view, edit, create, delete and reload rigs", async () => 
   // jsdom cannot follow the Download link; that is jsdom, not the app.
   const real = errors.filter((e) => e !== "Not implemented: navigation (except hash changes)");
   assert.deepEqual(real, [], "no script errors");
+});
+
+test("rigs from mounted folders are listed and open view-only", async () => {
+  const { EXAMPLE_RIGS } = require("../rig-examples.js");
+  const factory = EXAMPLE_RIGS.find((r) => r.name === "factory");
+  const folders = {
+    folders: [
+      { id: "library", label: "Spec library", rigs: [], errors: [], truncated: false, error: null },
+      {
+        id: "builtin",
+        label: "Built-in rigs",
+        rigs: [
+          { path: "launch/factory/rig.yaml", spec: factory },
+          { path: "odd/rig.yaml", spec: { name: "odd", pods: [{ id: "p" }] } },
+          { path: "dangling/rig.yaml", spec: { version: "0.2", name: "dangling", pods: [{ id: "p", label: "P", members: [{ id: "a", agent_ref: "local:a", profile: "default", runtime: "codex", cwd: "." }], edges: [{ kind: "delegates_to", from: "a", to: "ghost" }] }] } },
+        ],
+        errors: [{ path: "broken/rig.yaml", error: "YAML error: bad indentation" }],
+        truncated: false,
+        error: null,
+      },
+      { id: "gone", label: "Gone", rigs: [], errors: [], truncated: false, error: "Folder not found (is it mounted?)" },
+    ],
+  };
+  errors.length = 0;
+  const w = await load(null, folders);
+  await tick();
+  const d = w.document;
+  const $ = (sel) => d.querySelector(sel);
+  const $$ = (sel) => [...d.querySelectorAll(sel)];
+  assert.equal(w.fetchedUrl, "api/rigs");
+
+  // Sidebar sections.
+  assert.deepEqual($$("#folder-list h2").map((x) => x.textContent), ["Spec library", "Built-in rigs", "Gone"]);
+  assert.match($("#folder-list").textContent, /No rig specs found/);
+  assert.match($("#folder-list").textContent, /broken\/rig.yaml: YAML error: bad indentation/);
+  assert.match($("#folder-list").textContent, /Folder not found \(is it mounted\?\)/);
+
+  // Open factory from the folder: drawn, view-only.
+  const folderButton = (path) => $$("#folder-list button").find((b) => b.title === path);
+  folderButton("launch/factory/rig.yaml").click();
+  assert.equal($("#rig-title").textContent, "factory (view only)");
+  assert.equal($$(".pod").length, 3);
+  assert.equal($$(".member").length, 7);
+  assert.equal($$(".link-group").length, 11);
+  assert.equal($$(".port").length, 0, "no link ports");
+  assert.equal($("#add-pod").disabled, true);
+  assert.equal($("#delete-rig").disabled, true);
+  assert.match($(".folder-banner").textContent, /Built-in rigs: launch\/factory\/rig.yaml/);
+  assert.ok($$("#panel input, #panel textarea").every((i) => i.disabled), "rig fields are disabled");
+
+  // Selecting a member shows its details but nothing can change it.
+  const build = $$(".member").find((m) => m.title.startsWith("dev.build "));
+  build.click();
+  assert.equal($('#panel [data-key="member-id"]').value, "build");
+  assert.equal($('#panel [data-key="member-id"]').disabled, true);
+  assert.equal($$("#panel button").some((b) => /Delete/.test(b.textContent)), false);
+  d.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Delete", bubbles: true }));
+  assert.equal($$(".member").length, 7, "Delete key does nothing");
+
+  // YAML tab works.
+  $("#tab-yaml").click();
+  assert.match($("#panel pre").textContent, /name: factory/);
+  assert.match($("#panel").textContent, /Comments and formatting in the file are not shown/);
+  $("#tab-details").click();
+
+  // A link to a missing member is listed as a problem and not drawn.
+  folderButton("dangling/rig.yaml").click();
+  assert.equal($$(".link-group").length, 0);
+  assert.match($("#problems").textContent, /does not exist/);
+
+  // A file that cannot be drawn says why instead of crashing.
+  folderButton("odd/rig.yaml").click();
+  assert.equal($("#problem-badge").textContent, "Cannot draw");
+  assert.match($("#empty").textContent, /Pod p has no members list/);
+  $("#tab-yaml").click();
+  $("#tab-details").click();
+
+  // Make an editable copy: factory already exists in the browser, so the copy is renamed.
+  folderButton("launch/factory/rig.yaml").click();
+  [...$$("#panel button")].find((b) => b.textContent === "Make an editable copy").click();
+  assert.equal($("#rig-title").textContent, "factory-copy");
+  assert.ok($$(".port").length > 0, "the copy is editable");
+  const saved = JSON.parse(w.localStorage.getItem("openrig-rig-editor.v1"));
+  assert.ok(saved.rigs.some((r) => r.spec.name === "factory-copy"));
+
+  // The last opened folder rig reopens after a reload.
+  folderButton("launch/factory/rig.yaml").click();
+  const storageCopy = {};
+  for (let i = 0; i < w.localStorage.length; i++) storageCopy[w.localStorage.key(i)] = w.localStorage.getItem(w.localStorage.key(i));
+  w.close();
+  const w2 = await load(storageCopy, folders);
+  await tick();
+  assert.equal(w2.document.querySelector("#rig-title").textContent, "factory (view only)");
+  w2.close();
+
+  assert.deepEqual(errors.filter((e) => !e.startsWith("Not implemented: navigation")), [], "no script errors");
 });

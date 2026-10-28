@@ -10,7 +10,7 @@
     <header class="topbar">
       <h1>Rig Editor</h1>
       <p class="hint">
-        View, edit and create OpenRig rig specs. Drag a pod by its header. Click a member's
+        View, edit and create OpenRig rig specs; rigs from mounted folders are view-only. Drag a pod by its header. Click a member's
         <span class="port-sample"></span> port, then another member, to add a link of the chosen kind.
         Click anything to edit it on the right; Delete removes the selected member or link.
       </p>
@@ -18,7 +18,7 @@
 
     <main class="layout">
       <aside class="sidebar" aria-label="Rigs">
-        <h2>Rigs</h2>
+        <h2>In this browser</h2>
         <ul id="rig-list" class="rig-list"></ul>
         <div class="sidebar-actions">
           <button id="new-rig" type="button">New rig</button>
@@ -27,6 +27,7 @@
           <button id="restore-examples" type="button" class="secondary">Restore examples</button>
         </div>
         <p id="storage-status" class="storage-status"></p>
+        <div id="folder-list" class="folder-list"></div>
       </aside>
 
       <section class="workspace">

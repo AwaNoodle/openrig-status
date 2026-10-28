@@ -247,3 +247,13 @@ test("culture_file accepts the same ~/ form OpenRig accepts (recheck note B)", (
   const rig = must(M.addMember(M.createRig("r"), "dev", { id: "build" }));
   assert.equal(M.updateRigInfo(rig, { culture_file: "~/x.md" }).error, null);
 });
+
+test("shapeProblem accepts every example and names what stops a file being drawn", () => {
+  for (const rig of EXAMPLE_RIGS) assert.equal(M.shapeProblem(rig), null, rig.name);
+  assert.equal(M.shapeProblem({ name: "x" }), "The file has no pods list");
+  assert.equal(M.shapeProblem({ pods: [{ label: "x" }] }), "Pod 1 has no id");
+  assert.equal(M.shapeProblem({ pods: [{ id: "p" }] }), "Pod p has no members list");
+  assert.equal(M.shapeProblem({ pods: [{ id: "p", members: ["build"] }] }), "Member 1 of pod p has no id");
+  assert.equal(M.shapeProblem({ pods: [{ id: "p", members: [], edges: {} }] }), "Pod p edges is not a list");
+  assert.equal(M.shapeProblem({ pods: [], edges: [{ kind: "delegates_to" }] }), "A cross-pod edge is missing from or to");
+});
