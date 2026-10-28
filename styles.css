@@ -68,6 +68,9 @@ body {
 .sidebar,
 .inspector {
   background: var(--panel);
+}
+
+.sidebar {
   overflow-y: auto;
 }
 
@@ -76,9 +79,20 @@ body {
   padding: 16px;
 }
 
+/* The panel's contents scroll, not the panel itself: the resize handle is
+   positioned on the panel, and a scrolling panel would carry it away. */
 .inspector {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   border-left: 1px solid var(--border);
+}
+
+.inspector-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .layout.inspector-collapsed {
@@ -496,6 +510,14 @@ button:disabled {
   padding: 20px;
   text-align: center;
   color: var(--muted);
+}
+
+/* Author display rules beat the browser's own [hidden] rule, so restate it
+   for every element here that sets display and is toggled with hidden. */
+.empty-state[hidden],
+.status-note[hidden],
+.expand-strip[hidden] {
+  display: none;
 }
 
 .toast {

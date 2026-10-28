@@ -378,7 +378,7 @@
     if (isRunning()) {
       const rig = findRunning(state.view.rigId);
       const status = S.rigStatus(rig);
-      el.rigTitle.textContent = `${text(rig.name)} · running rig`;
+      el.rigTitle.textContent = `${text(rig.name)} · in OpenRig`;
       el.statusBadge.textContent = status.label;
       el.statusBadge.className = `badge tone-${status.tone}`;
       return;
@@ -776,9 +776,10 @@
     el.problems.className = "problems";
     let title = null;
     let items = [];
-    if (isRunning() && !state.cannotDraw) {
+    if (isRunning() && !state.cannotDraw && findRunning(state.view.rigId).status === "running") {
       // Every member of the spec, so one without a seat is listed too. In a
-      // running rig a stopped seat needs a look as much as a flagged one.
+      // running rig a stopped seat needs a look as much as a flagged one; a
+      // rig that is down is not a list of problems.
       items = state.rig.pods
         .flatMap((p) => p.members.map((m) => M.qualify(p.id, m.id)))
         .map((id) => ({ id, s: S.seatStatus(seatFor(id)) }))

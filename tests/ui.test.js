@@ -157,7 +157,7 @@ test("running rigs are listed with their status and the first one opens", async 
   assert.match(running[1], /kernel.*needs attention · 4\/4 seats running, 1 needs attention/);
   assert.ok($$("#running-list .dot.tone-bad").length === 1, "kernel shows a red dot");
 
-  assert.equal($("#rig-title").textContent, "starter · running rig");
+  assert.equal($("#rig-title").textContent, "starter · in OpenRig");
   assert.equal($("#status-badge").textContent, "running");
   assert.equal($$(".pod").length, 1);
   assert.equal($$(".member").length, 2);
@@ -175,7 +175,7 @@ test("running rigs are listed with their status and the first one opens", async 
 test("seat status, attention and details for a running rig", async () => {
   const { w, d, $, $$, sidebarButton, member, errors } = await load();
   sidebarButton("kernel").click();
-  assert.equal($("#rig-title").textContent, "kernel · running rig");
+  assert.equal($("#rig-title").textContent, "kernel · in OpenRig");
   assert.equal($("#status-badge").textContent, "needs attention");
   assert.ok(member("advisor.lead").classList.contains("tone-bad"));
   assert.match(member("advisor.lead").textContent, /needs attention/);
@@ -266,7 +266,7 @@ test("Refresh reads the install again and keeps the open rig and selection", asy
   await tick();
   assert.equal(fetched.filter((u) => u === "api/install").length, 2);
   assert.equal($("#refresh").textContent, "Refresh");
-  assert.equal($("#rig-title").textContent, "kernel · running rig");
+  assert.equal($("#rig-title").textContent, "kernel · in OpenRig");
   assert.match($("#panel").textContent, /Statusidle/, "selected seat shows its new status");
   assert.equal(member("advisor.lead").classList.contains("tone-bad"), false);
   assert.equal($("#status-badge").textContent, "running");
@@ -407,4 +407,39 @@ test("a saved width that no longer fits the window is brought back in range", as
   const tiny = await load({ viewportWidth: 700, saved: { "openrig-install-viewer.v1.inspector-width": "nonsense" } });
   assert.equal(tiny.$(".layout").style.getPropertyValue("--inspector-width"), "340px", "never below the minimum");
   tiny.w.close();
+});
+
+test("the panel's contents scroll, not the panel, so the resize edge stays in place (panel review finding 1)", async () => {
+  const { w, $ } = await load();
+  // jsdom has no layout; check the rule that decides it: the aside holding
+  // the handle must not be the scroll container.
+  const css = (sel) => w.getComputedStyle($(sel));
+  assert.notEqual(css(".inspector").overflowY, "auto");
+  assert.notEqual(css(".inspector").overflowX, "hidden");
+  assert.equal(css("#inspector-body").overflowY, "auto");
+  w.close();
+});
+
+test("Needs a look is only shown for rigs that are running (panel review note 2)", async () => {
+  const data = install();
+  const starter = data.rigs[0];
+  starter.status = "stopped";
+  starter.lifecycleState = "stopped";
+  starter.runningCount = 0;
+  starter.nodes = starter.nodes.map((n) => ({ ...n, sessionStatus: "stopped" }));
+  const { w, $, member } = await load({ installData: data });
+  assert.equal($("#rig-title").textContent, "starter · in OpenRig");
+  assert.equal($("#status-badge").textContent, "stopped");
+  assert.match(member("dev.build").textContent, /stopped/, "seats still show their state");
+  assert.equal($("#problems").hidden, true, "but a stopped rig is not a list of problems");
+  w.close();
+});
+
+test("the canvas placeholder is really hidden once a rig is drawn (seen in a real browser)", async () => {
+  const { w, $, $$ } = await load();
+  assert.ok($$(".pod").length > 0);
+  assert.equal($("#empty").hidden, true);
+  // The stylesheet must not override [hidden]: .empty-state used display:flex.
+  assert.equal(w.getComputedStyle($("#empty")).display, "none");
+  w.close();
 });
