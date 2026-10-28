@@ -50,13 +50,41 @@
         <div id="toast" class="toast" role="status" aria-live="polite"></div>
       </section>
 
-      <aside class="inspector" aria-label="Details">
-        <div class="tabs" role="tablist">
-          <button id="tab-details" type="button" role="tab" class="tab">Details</button>
-          <button id="tab-yaml" type="button" role="tab" class="tab">YAML</button>
+      <aside id="inspector" class="inspector" aria-label="Details">
+        <div
+          id="inspector-resize"
+          class="resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize details panel"
+          aria-controls="inspector"
+          tabindex="0"
+          title="Drag to resize. Arrow keys work too."
+        ></div>
+        <button id="expand-inspector" type="button" class="expand-strip" aria-controls="inspector-body" aria-expanded="false" title="Show details" hidden>
+          Details
+        </button>
+        <div id="inspector-body" class="inspector-body">
+          <div class="tabs">
+            <div class="tab-group" role="tablist">
+              <button id="tab-details" type="button" role="tab" class="tab">Details</button>
+              <button id="tab-yaml" type="button" role="tab" class="tab">YAML</button>
+            </div>
+            <button
+              id="collapse-inspector"
+              type="button"
+              class="collapse-btn"
+              aria-controls="inspector-body"
+              aria-expanded="true"
+              aria-label="Hide details panel"
+              title="Hide details"
+            >
+              &raquo;
+            </button>
+          </div>
+          <div id="problems" class="problems" hidden></div>
+          <div id="panel" class="panel"></div>
         </div>
-        <div id="problems" class="problems" hidden></div>
-        <div id="panel" class="panel"></div>
       </aside>
     </main>
 

@@ -17,7 +17,10 @@ test("seat status follows the most important signal first", () => {
     seatStatus(seat({ startupStatus: "attention_required", lifecycleState: "attention_required", needsAttention: true, latestError: "Readiness timeout after 30s" })),
     { label: "needs attention", tone: "bad", detail: "Readiness timeout after 30s" }
   );
-  assert.deepEqual(seatStatus(seat({ sessionStatus: "detached", needsAttention: true })), { label: "detached", tone: "off", detail: null });
+  // Review finding 2: a dead seat that OpenRig flags still reads as needing attention.
+  assert.deepEqual(seatStatus(seat({ sessionStatus: "detached", needsAttention: true })), { label: "needs attention", tone: "bad", detail: "Session detached." });
+  assert.deepEqual(seatStatus(seat({ sessionStatus: "exited", lifecycleState: "attention_required", latestError: "Pane closed" })), { label: "needs attention", tone: "bad", detail: "Pane closed" });
+  assert.deepEqual(seatStatus(seat({ sessionStatus: "detached" })), { label: "detached", tone: "off", detail: null });
   assert.deepEqual(seatStatus(seat({ startupStatus: "starting" })), { label: "starting", tone: "warn", detail: null });
   assert.equal(seatStatus(seat({ activity: null })).label, "running");
   assert.equal(seatStatus(undefined).label, "no seat");

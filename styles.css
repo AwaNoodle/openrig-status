@@ -61,7 +61,7 @@ body {
 .layout {
   flex: 1;
   display: grid;
-  grid-template-columns: 240px 1fr 340px;
+  grid-template-columns: 240px 1fr var(--inspector-width, 340px);
   min-height: 0;
 }
 
@@ -77,7 +77,56 @@ body {
 }
 
 .inspector {
+  position: relative;
   border-left: 1px solid var(--border);
+}
+
+.layout.inspector-collapsed {
+  grid-template-columns: 240px 1fr 36px;
+}
+
+.layout.inspector-collapsed .resize-handle {
+  display: none;
+}
+
+/* Drag the panel's left edge to resize it. */
+.resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 3;
+  touch-action: none;
+}
+
+.resize-handle:hover,
+.resize-handle:focus-visible,
+.resize-handle.active {
+  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+  outline: none;
+}
+
+.layout.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.expand-strip {
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  padding: 12px 0;
+  writing-mode: vertical-rl;
+  color: var(--muted);
+  background: var(--panel);
+}
+
+.expand-strip:hover {
+  color: var(--text);
+  background: var(--bg);
 }
 
 h2 {
@@ -472,7 +521,27 @@ button:disabled {
 
 .tabs {
   display: flex;
+  align-items: stretch;
   border-bottom: 1px solid var(--border);
+}
+
+.tab-group {
+  display: flex;
+  flex: 1;
+}
+
+.collapse-btn {
+  border: none;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.collapse-btn:hover {
+  color: var(--text);
+  background: var(--bg);
 }
 
 .tab {

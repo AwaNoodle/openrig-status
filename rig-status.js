@@ -9,11 +9,15 @@
   // spec lists a member the daemon has no seat for.
   function seatStatus(node) {
     if (!node) return { label: "no seat", tone: "off", detail: "OpenRig has no seat for this member." };
-    if (node.sessionStatus && node.sessionStatus !== "running") {
-      return { label: humanize(node.sessionStatus), tone: "off", detail: node.latestError || null };
-    }
+    const running = !node.sessionStatus || node.sessionStatus === "running";
+    // Attention comes first: a dead seat OpenRig has flagged must not read
+    // as a quiet grey "stopped".
     if (node.lifecycleState === "attention_required" || node.needsAttention) {
-      return { label: "needs attention", tone: "bad", detail: node.latestError || null };
+      const detail = node.latestError || (running ? null : `Session ${humanize(node.sessionStatus)}.`);
+      return { label: "needs attention", tone: "bad", detail };
+    }
+    if (!running) {
+      return { label: humanize(node.sessionStatus), tone: "off", detail: node.latestError || null };
     }
     if (node.needsInput) {
       const reason = node.needsInput.reason ? ` (${humanize(node.needsInput.reason)})` : "";

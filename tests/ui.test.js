@@ -73,7 +73,7 @@ function install() {
         nodes: [
           seat("advisor.lead", { startupStatus: "attention_required", lifecycleState: "attention_required", needsAttention: true, latestError: "Readiness timeout after 30s" }),
           seat("operator.agent", { needsInput: { count: 1, reason: "permission_prompt" } }),
-          seat("operator.human", { nodeKind: "infrastructure", runtime: "terminal", activity: "working" }),
+          seat("operator.human", { nodeKind: "infrastructure", runtime: "terminal", activity: "working", sessionStatus: "detached" }),
           // queue.worker has no seat
         ],
         nodesError: null,
@@ -103,7 +103,7 @@ function folders() {
   };
 }
 
-async function load({ installData = install(), folderData = folders(), saved = {}, withFetch = true } = {}) {
+async function load({ installData = install(), folderData = folders(), saved = {}, withFetch = true, viewportWidth = 1600 } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
@@ -116,6 +116,7 @@ async function load({ installData = install(), folderData = folders(), saved = {
     pretendToBeVisual: true,
     virtualConsole: vc,
     beforeParse(window) {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: viewportWidth });
       window.Element.prototype.setPointerCapture = function () {};
       window.Element.prototype.scrollTo = function () {};
       window.addEventListener("error", (e) => errors.push(e.message));
@@ -184,6 +185,9 @@ test("seat status, attention and details for a running rig", async () => {
   assert.match(problems, /Needs a look:/);
   assert.match(problems, /advisor\.lead: needs attention – Readiness timeout after 30s/);
   assert.match(problems, /operator\.agent: waiting for input – Stopped at a prompt \(permission prompt\)\./);
+  // Review finding 2: stopped seats and members without a seat are listed too.
+  assert.match(problems, /operator\.human: detached/);
+  assert.match(problems, /queue\.worker: no seat/);
 
   member("advisor.lead").click();
   const panel = $("#panel").textContent;
@@ -310,4 +314,97 @@ test("opened without the server, the page says how to run it", async () => {
   assert.match($("#running-list").textContent, /docker compose up/);
   assert.deepEqual(realErrors(errors), []);
   w.close();
+});
+
+const pointer = (w, type, x) => {
+  const ev = new w.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: 10 });
+  Object.defineProperty(ev, "pointerId", { value: 7 });
+  return ev;
+};
+
+test("the details panel resizes from its left edge and never gets narrower than it starts", async () => {
+  const { w, $, errors } = await load();
+  const layout = $(".layout");
+  const handle = $("#inspector-resize");
+  const width = () => layout.style.getPropertyValue("--inspector-width");
+  assert.equal(handle.getAttribute("role"), "separator");
+  assert.equal(handle.getAttribute("aria-valuemin"), "340");
+  assert.equal(handle.getAttribute("aria-valuenow"), "340");
+  assert.equal(width(), "340px");
+
+  // Dragging the edge left widens the panel.
+  handle.dispatchEvent(pointer(w, "pointerdown", 1000));
+  handle.dispatchEvent(pointer(w, "pointermove", 880));
+  handle.dispatchEvent(pointer(w, "pointerup", 880));
+  assert.equal(width(), "460px");
+  assert.equal(handle.getAttribute("aria-valuenow"), "460");
+  assert.equal(w.localStorage.getItem("openrig-install-viewer.v1.inspector-width"), "460");
+
+  // Dragging right stops at the starting width.
+  handle.dispatchEvent(pointer(w, "pointerdown", 1000));
+  handle.dispatchEvent(pointer(w, "pointermove", 1400));
+  handle.dispatchEvent(pointer(w, "pointerup", 1400));
+  assert.equal(width(), "340px");
+
+  // Dragging far left stops while the rig list and some canvas stay visible.
+  handle.dispatchEvent(pointer(w, "pointerdown", 1000));
+  handle.dispatchEvent(pointer(w, "pointermove", -2000));
+  handle.dispatchEvent(pointer(w, "pointerup", -2000));
+  assert.equal(width(), "1000px", "1600 wide window: 240 rig list + 360 canvas left over");
+
+  // Arrow keys resize too; Home goes back to the minimum.
+  const key = (k) => handle.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, bubbles: true }));
+  key("Home");
+  assert.equal(width(), "340px");
+  key("ArrowLeft");
+  assert.equal(width(), "360px");
+  key("ArrowRight");
+  key("ArrowRight");
+  assert.equal(width(), "340px");
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
+
+test("the details panel collapses to a strip and comes back at its width", async () => {
+  const { w, $, errors } = await load();
+  const layout = $(".layout");
+  $("#inspector-resize").dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  assert.equal(layout.style.getPropertyValue("--inspector-width"), "360px");
+
+  $("#collapse-inspector").click();
+  assert.ok(layout.classList.contains("inspector-collapsed"));
+  assert.equal($("#inspector-body").hidden, true);
+  assert.equal($("#expand-inspector").hidden, false);
+  assert.equal($("#expand-inspector").getAttribute("aria-expanded"), "false");
+  assert.equal(w.localStorage.getItem("openrig-install-viewer.v1.inspector-collapsed"), "true");
+
+  // Selecting something while collapsed still works, and shows once reopened.
+  $('.member[data-member="dev.build"]').click();
+  $("#expand-inspector").click();
+  assert.equal(layout.classList.contains("inspector-collapsed"), false);
+  assert.equal($("#inspector-body").hidden, false);
+  assert.equal(layout.style.getPropertyValue("--inspector-width"), "360px");
+  assert.match($("#panel").textContent, /working/);
+
+  // Both choices survive a reload.
+  $("#collapse-inspector").click();
+  const saved = {};
+  for (const k of ["openrig-install-viewer.v1.inspector-width", "openrig-install-viewer.v1.inspector-collapsed"]) saved[k] = w.localStorage.getItem(k);
+  w.close();
+  const again = await load({ saved });
+  assert.ok(again.$(".layout").classList.contains("inspector-collapsed"));
+  again.$("#expand-inspector").click();
+  assert.equal(again.$(".layout").style.getPropertyValue("--inspector-width"), "360px");
+  assert.deepEqual(realErrors(errors), []);
+  assert.deepEqual(realErrors(again.errors), []);
+  again.w.close();
+});
+
+test("a saved width that no longer fits the window is brought back in range", async () => {
+  const { w, $ } = await load({ viewportWidth: 1000, saved: { "openrig-install-viewer.v1.inspector-width": "900" } });
+  assert.equal($(".layout").style.getPropertyValue("--inspector-width"), "400px", "1000 - 240 - 360");
+  w.close();
+  const tiny = await load({ viewportWidth: 700, saved: { "openrig-install-viewer.v1.inspector-width": "nonsense" } });
+  assert.equal(tiny.$(".layout").style.getPropertyValue("--inspector-width"), "340px", "never below the minimum");
+  tiny.w.close();
 });

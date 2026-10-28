@@ -12,6 +12,14 @@
   const S = window.RigStatus;
   const SVG_NS = "http://www.w3.org/2000/svg";
   const LAST_VIEW_KEY = "openrig-install-viewer.v1.last";
+  const PANEL_WIDTH_KEY = "openrig-install-viewer.v1.inspector-width";
+  const PANEL_COLLAPSED_KEY = "openrig-install-viewer.v1.inspector-collapsed";
+  // The details panel never gets narrower than it starts, and never so wide
+  // that the rig list and a usable strip of canvas disappear.
+  const PANEL_MIN = 340;
+  const SIDEBAR_WIDTH = 240;
+  const CANVAS_MIN = 360;
+  const PANEL_KEY_STEP = 20;
   const DRAG_THRESHOLD = 3;
 
   const KINDS = {
@@ -51,6 +59,11 @@
     tabYaml: $("tab-yaml"),
     problems: $("problems"),
     panel: $("panel"),
+    layout: document.querySelector(".layout"),
+    inspectorBody: $("inspector-body"),
+    resizeHandle: $("inspector-resize"),
+    collapse: $("collapse-inspector"),
+    expand: $("expand-inspector"),
   };
 
   const state = {
@@ -111,24 +124,27 @@
     }
   }
 
-  // Remembering the open rig is a convenience only.
-  function remember(key) {
+  // Remembering the open rig and the panel size is a convenience only.
+  function saveSetting(key, value) {
     try {
       const s = storage();
-      if (s) s.setItem(LAST_VIEW_KEY, key);
+      if (s) s.setItem(key, value);
     } catch (err) {
       // ignore
     }
   }
 
-  function recall() {
+  function loadSetting(key) {
     try {
       const s = storage();
-      return s ? s.getItem(LAST_VIEW_KEY) : null;
+      return s ? s.getItem(key) : null;
     } catch (err) {
       return null;
     }
   }
+
+  const remember = (key) => saveSetting(LAST_VIEW_KEY, key);
+  const recall = () => loadSetting(LAST_VIEW_KEY);
 
   const text = (value) => (typeof value === "string" ? value : value === undefined || value === null ? "" : String(value));
   const viewKey = (view) => (view.kind === "running" ? `running:${view.rigId}` : `definition:${view.folderId}:${view.path}`);
@@ -165,8 +181,12 @@
 
   // ---------- loading ----------
 
+  // A request that takes this long is given up on, so Refresh never sticks.
+  const LOAD_TIMEOUT_MS = 20000;
+
   function getJson(url) {
-    return window.fetch(url, { cache: "no-store" }).then((res) => {
+    const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(LOAD_TIMEOUT_MS) : undefined;
+    return window.fetch(url, { cache: "no-store", signal }).then((res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     });
@@ -757,10 +777,13 @@
     let title = null;
     let items = [];
     if (isRunning() && !state.cannotDraw) {
-      items = [...state.nodes.values()]
-        .map((n) => ({ n, s: S.seatStatus(n) }))
-        .filter(({ s }) => s.tone === "bad" || s.tone === "warn")
-        .map(({ n, s }) => `${n.logicalId}: ${s.label}${s.detail ? ` – ${s.detail}` : ""}`);
+      // Every member of the spec, so one without a seat is listed too. In a
+      // running rig a stopped seat needs a look as much as a flagged one.
+      items = state.rig.pods
+        .flatMap((p) => p.members.map((m) => M.qualify(p.id, m.id)))
+        .map((id) => ({ id, s: S.seatStatus(seatFor(id)) }))
+        .filter(({ s }) => s.tone !== "ok" && s.tone !== "busy")
+        .map(({ id, s }) => `${id}: ${s.label}${s.detail ? ` – ${s.detail}` : ""}`);
       title = "Needs a look:";
     } else if (state.view && !state.cannotDraw) {
       items = problems;
@@ -864,6 +887,79 @@
     }
   }
 
+  // ---------- details panel: resize and collapse ----------
+
+  const panel = { width: PANEL_MIN, collapsed: false, drag: null };
+
+  function clampPanelWidth(width) {
+    const max = Math.max(PANEL_MIN, (window.innerWidth || 0) - SIDEBAR_WIDTH - CANVAS_MIN);
+    const value = Number.isFinite(width) ? Math.round(width) : PANEL_MIN;
+    return Math.min(max, Math.max(PANEL_MIN, value));
+  }
+
+  function setPanelWidth(width, { save = true } = {}) {
+    panel.width = clampPanelWidth(width);
+    el.layout.style.setProperty("--inspector-width", `${panel.width}px`);
+    el.resizeHandle.setAttribute("aria-valuemin", String(PANEL_MIN));
+    el.resizeHandle.setAttribute("aria-valuemax", String(clampPanelWidth(Infinity)));
+    el.resizeHandle.setAttribute("aria-valuenow", String(panel.width));
+    if (save) saveSetting(PANEL_WIDTH_KEY, String(panel.width));
+  }
+
+  function setPanelCollapsed(collapsed, { save = true } = {}) {
+    panel.collapsed = collapsed;
+    el.layout.classList.toggle("inspector-collapsed", collapsed);
+    el.inspectorBody.hidden = collapsed;
+    el.expand.hidden = !collapsed;
+    el.expand.setAttribute("aria-expanded", String(!collapsed));
+    el.collapse.setAttribute("aria-expanded", String(!collapsed));
+    if (save) saveSetting(PANEL_COLLAPSED_KEY, String(collapsed));
+  }
+
+  el.resizeHandle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    panel.drag = { pointerId: event.pointerId, startX: event.clientX, startWidth: panel.width };
+    el.resizeHandle.setPointerCapture(event.pointerId);
+    el.resizeHandle.classList.add("active");
+    el.layout.classList.add("resizing");
+  });
+  el.resizeHandle.addEventListener("pointermove", (event) => {
+    if (!panel.drag || panel.drag.pointerId !== event.pointerId) return;
+    // The handle is on the panel's left edge: moving left widens it.
+    setPanelWidth(panel.drag.startWidth + (panel.drag.startX - event.clientX), { save: false });
+  });
+  const endPanelDrag = (event) => {
+    if (!panel.drag || panel.drag.pointerId !== event.pointerId) return;
+    panel.drag = null;
+    el.resizeHandle.classList.remove("active");
+    el.layout.classList.remove("resizing");
+    saveSetting(PANEL_WIDTH_KEY, String(panel.width));
+  };
+  el.resizeHandle.addEventListener("pointerup", endPanelDrag);
+  el.resizeHandle.addEventListener("pointercancel", endPanelDrag);
+  el.resizeHandle.addEventListener("keydown", (event) => {
+    const next = {
+      ArrowLeft: panel.width + PANEL_KEY_STEP,
+      ArrowRight: panel.width - PANEL_KEY_STEP,
+      Home: PANEL_MIN,
+      End: Infinity,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setPanelWidth(next);
+  });
+  el.collapse.addEventListener("click", () => {
+    setPanelCollapsed(true);
+    el.expand.focus();
+  });
+  el.expand.addEventListener("click", () => {
+    setPanelCollapsed(false);
+    el.collapse.focus();
+  });
+  // A narrower window can no longer fit a wide panel; shrink it, but keep the
+  // saved width for when the window is wide again.
+  window.addEventListener("resize", () => setPanelWidth(Number(loadSetting(PANEL_WIDTH_KEY)) || panel.width, { save: false }));
+
   // ---------- events ----------
 
   el.canvas.addEventListener("click", (event) => {
@@ -887,6 +983,8 @@
 
   // ---------- start ----------
 
+  setPanelWidth(Number(loadSetting(PANEL_WIDTH_KEY)), { save: false });
+  setPanelCollapsed(loadSetting(PANEL_COLLAPSED_KEY) === "true", { save: false });
   renderMarkers();
   renderLegend();
   render();

@@ -154,3 +154,24 @@ test("a host name is resolved and the daemon is addressed by its IP", async () =
     await daemon.close();
   }
 });
+
+test("a daemon that drops the connection mid-answer is reported, not waited on forever (review finding 1)", async () => {
+  const net = require("net");
+  // Sends headers and part of a body, then closes the socket.
+  const server = net.createServer((socket) => {
+    socket.once("data", () => {
+      socket.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n[{\"rigId\":");
+      setTimeout(() => socket.destroy(), 20);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const started = Date.now();
+    const result = await readInstall(`http://127.0.0.1:${server.address().port}`, { timeoutMs: 5000 });
+    assert.ok(Date.now() - started < 2000, "settles as soon as the connection closes");
+    assert.equal(result.daemon.ok, false);
+    assert.match(result.daemon.error, /closed the connection/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

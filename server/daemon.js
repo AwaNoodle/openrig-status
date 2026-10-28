@@ -76,6 +76,13 @@ function get(base, path, timeoutMs) {
         chunks.push(chunk);
       });
       res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+      // A daemon that restarts mid-answer closes the socket without an
+      // 'end' or 'error'; without this the request would wait forever.
+      const closedEarly = () => reject(new Error("the daemon closed the connection before answering in full"));
+      res.on("close", () => {
+        if (!res.complete) closedEarly();
+      });
+      res.on("error", closedEarly);
     });
     req.on("timeout", () => req.destroy(new Error(`no answer within ${timeoutMs / 1000}s`)));
     req.on("error", reject);
