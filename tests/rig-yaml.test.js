@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { toYaml } = require("../rig-yaml.js");
+const { toYaml } = require("../public/rig-yaml.js");
 const { EXAMPLE_RIGS } = require("./fixtures/example-rigs.js");
 
 test("the starter example matches the shipped layout", () => {

@@ -8,13 +8,13 @@ const fs = require("fs");
 const path = require("path");
 const { EXAMPLE_RIGS } = require("./fixtures/example-rigs.js");
 
-const REPO = path.join(__dirname, "..");
+const SITE = path.join(__dirname, "..", "public");
 const spec = (name) => JSON.parse(JSON.stringify(EXAMPLE_RIGS.find((r) => r.name === name)));
 
-// jsdom gives file:// pages no localStorage, so serve the repo under a pretend origin.
+// jsdom gives file:// pages no localStorage, so serve the site under a pretend origin.
 class RepoLoader extends ResourceLoader {
   fetch(url) {
-    return Promise.resolve(fs.readFileSync(path.join(REPO, new URL(url).pathname)));
+    return Promise.resolve(fs.readFileSync(path.join(SITE, new URL(url).pathname)));
   }
 }
 
@@ -120,7 +120,7 @@ async function load({ installData = install(), folderData = folders(), saved = {
       release();
     };
   };
-  const dom = new JSDOM(fs.readFileSync(path.join(REPO, "index.html"), "utf8"), {
+  const dom = new JSDOM(fs.readFileSync(path.join(SITE, "index.html"), "utf8"), {
     url: "http://localhost/index.html",
     runScripts: "dangerously",
     resources: new RepoLoader(),

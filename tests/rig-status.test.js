@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { seatStatus, rigStatus } = require("../rig-status.js");
+const { seatStatus, rigStatus } = require("../public/rig-status.js");
 
 const seat = (extra = {}) => ({ sessionStatus: "running", startupStatus: "ready", lifecycleState: "running", needsAttention: false, activity: "idle", needsInput: null, ...extra });
 

@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY index.html styles.css app.js rig-model.js rig-yaml.js rig-layout.js rig-status.js ./
+COPY public ./public
 COPY server ./server
 
 USER node

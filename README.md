@@ -52,6 +52,10 @@ npm install
 npm test
 ```
 
+- `public/`: the page itself (HTML, CSS and browser scripts), served as-is.
+- `server/`: the Node server that serves `public/` and reads the daemon and spec folders.
+- `tests/`: `node --test` suites for both.
+
 `node server/server.js` runs the server locally. Set `OPENRIG_DAEMON_URL` (for example
 `http://127.0.0.1:7433`) and `RIG_FOLDERS` to a JSON list such as
 `[{"id":"library","label":"Spec library","path":"/abs/path"}]`.

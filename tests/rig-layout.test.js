@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const L = require("../rig-layout.js");
+const L = require("../public/rig-layout.js");
 const { EXAMPLE_RIGS } = require("./fixtures/example-rigs.js");
 
 function rects(rig, layout) {

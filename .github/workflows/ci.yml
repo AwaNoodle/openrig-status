@@ -41,11 +41,15 @@ jobs:
           push: false
           load: true
           tags: openrig-status:ci
-      - name: Check the image starts and answers its health check
+      - name: Check the image starts, answers its health check and serves the page
         run: |
           docker run -d --name openrig-status -p 127.0.0.1:8080:8080 openrig-status:ci
           for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:8080/api/health; then exit 0; fi
+            if curl -fsS http://127.0.0.1:8080/api/health; then
+              curl -fsS http://127.0.0.1:8080/ | grep -q "<title>OpenRig Status</title>" && exit 0
+              echo "The image is up but does not serve the page."
+              break
+            fi
             sleep 1
           done
           docker logs openrig-status

@@ -87,7 +87,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 8080);
   const host = process.env.HOST || "0.0.0.0";
   const daemonUrl = process.env.OPENRIG_DAEMON_URL || "";
-  const server = createServer({ appDir: path.join(__dirname, ".."), folders, daemonUrl });
+  const server = createServer({ appDir: path.join(__dirname, "..", "public"), folders, daemonUrl });
   server.listen(port, host, () => {
     console.log(`Rig editor on http://${host}:${port}`);
     for (const f of folders) console.log(`  ${f.label}: ${f.path}`);

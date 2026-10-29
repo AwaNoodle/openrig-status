@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const M = require("../rig-model.js");
+const M = require("../public/rig-model.js");
 const { EXAMPLE_RIGS } = require("./fixtures/example-rigs.js");
 
 const example = (name) => JSON.parse(JSON.stringify(EXAMPLE_RIGS.find((r) => r.name === name)));

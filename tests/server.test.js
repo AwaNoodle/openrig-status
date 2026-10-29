@@ -7,7 +7,7 @@ const path = require("path");
 const { scanFolder, scanFolders, parseFolderConfig } = require("../server/rig-folders.js");
 const { createServer, APP_FILES } = require("../server/server.js");
 
-const REPO = path.join(__dirname, "..");
+const SITE = path.join(__dirname, "..", "public");
 
 function tempTree(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "rig-folders-"));
@@ -100,7 +100,7 @@ test("parseFolderConfig validates RIG_FOLDERS", () => {
 });
 
 async function withServer(folders, fn) {
-  const server = createServer({ appDir: REPO, folders });
+  const server = createServer({ appDir: SITE, folders });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -173,7 +173,7 @@ test("server reports the local install from the daemon", async () => {
   });
   await new Promise((resolve) => daemonServer.listen(0, "127.0.0.1", resolve));
   const daemonUrl = `http://127.0.0.1:${daemonServer.address().port}`;
-  const server = createServer({ appDir: REPO, folders: [], daemonUrl });
+  const server = createServer({ appDir: SITE, folders: [], daemonUrl });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const install = await (await fetch(`http://127.0.0.1:${server.address().port}/api/install`)).json();
