@@ -1,1 +1,7 @@
 node_modules/
+
+# Local agent and OpenRig team config, not part of the app.
+.claude/
+.mcp.json
+.openrig/
+CLAUDE.md
