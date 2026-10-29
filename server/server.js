@@ -1,7 +1,7 @@
 // Serves the rig viewer, the rig definitions found in the configured folders
 // (/api/rigs) and the rigs the local OpenRig daemon has (/api/install).
 // Read-only: it never writes to the folders or changes the daemon. Both are
-// read again on each request, so reloading or Refresh shows the current state.
+// read again on each request, so reloading or refreshing shows the current state.
 "use strict";
 
 const http = require("http");

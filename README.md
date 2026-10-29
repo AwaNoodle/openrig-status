@@ -1,14 +1,15 @@
-# OpenRig Install Viewer
+# OpenRig Status
 
-A read-only view of the local OpenRig install:
+A read-only status page for the local OpenRig install:
 
 - **Running rigs**: the rigs the OpenRig daemon has, drawn with their pods, members and links,
   and each seat's status (working, idle, waiting for input, needs attention, stopped). Click a
   seat for its session, startup state, queue work, latest error and attach command.
 - **Definitions**: the rig specs in OpenRig's spec folders, checked against the RigSpec rules.
 
-Status is read when the page loads and when you press **Refresh**; it does not update by itself.
-Nothing in the page changes a rig.
+Status is read when the page loads and when you press a section's refresh icon (each section
+refreshes on its own); it does not update by itself. Either section can be collapsed from its
+heading, and the page remembers that. Nothing in the page changes a rig.
 
 ## Run in Docker
 

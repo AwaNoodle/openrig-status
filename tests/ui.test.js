@@ -109,6 +109,17 @@ async function load({ installData = install(), folderData = folders(), saved = {
   vc.on("jsdomError", (e) => errors.push(e.message));
   const responses = { install: installData, rigs: folderData };
   const fetched = [];
+  // hold(url) keeps that endpoint's next answers back until the returned
+  // release() is called, so tests can order responses without timers.
+  const gates = {};
+  const hold = (url) => {
+    let release;
+    gates[url] = new Promise((resolve) => (release = resolve));
+    return () => {
+      delete gates[url];
+      release();
+    };
+  };
   const dom = new JSDOM(fs.readFileSync(path.join(REPO, "index.html"), "utf8"), {
     url: "http://localhost/index.html",
     runScripts: "dangerously",
@@ -125,8 +136,8 @@ async function load({ installData = install(), folderData = folders(), saved = {
         window.fetch = (url) => {
           fetched.push(url);
           const body = url === "api/install" ? responses.install : url === "api/rigs" ? responses.rigs : null;
-          if (!body) return Promise.resolve({ ok: false, status: 404 });
-          return Promise.resolve({ ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) });
+          const answer = body ? { ok: true, json: () => Promise.resolve(JSON.parse(JSON.stringify(body))) } : { ok: false, status: 404 };
+          return (gates[url] || Promise.resolve()).then(() => answer);
         };
       } else {
         delete window.fetch;
@@ -141,7 +152,7 @@ async function load({ installData = install(), folderData = folders(), saved = {
   const $$ = (sel) => [...d.querySelectorAll(sel)];
   const sidebarButton = (title) => $$(".sidebar button").find((b) => b.title === title || b.title.startsWith(`${title}:`));
   const member = (q) => $(`.member[data-member="${q}"]`);
-  return { w, d, $, $$, sidebarButton, member, errors, responses, fetched };
+  return { w, d, $, $$, sidebarButton, member, errors, responses, fetched, hold };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 10));
@@ -249,7 +260,26 @@ test("definitions are listed by folder and checked against the spec rules", asyn
   w.close();
 });
 
-test("Refresh reads the install again and keeps the open rig and selection", async () => {
+test("the page is called OpenRig Status and has no top-bar Refresh button", async () => {
+  const { w, d, $, $$ } = await load();
+  assert.equal(d.title, "OpenRig Status");
+  assert.equal($("h1").textContent, "OpenRig Status");
+  assert.equal($("#refresh"), null);
+  assert.equal($$(".topbar button").length, 0);
+  assert.equal($("#sidebar-status").textContent, "", "the first load is not announced");
+  w.close();
+});
+
+// A busy icon stays enabled (so it keeps focus) but says it is disabled,
+// spins, and marks the list it fills as busy.
+const LISTS = { "refresh-running": "running-list", "refresh-definitions": "definition-list" };
+const listOf = (button) => button.ownerDocument.getElementById(LISTS[button.id]);
+const isBusy = (button) =>
+  !button.disabled && button.getAttribute("aria-disabled") === "true" && button.classList.contains("busy") && listOf(button).getAttribute("aria-busy") === "true";
+const isIdle = (button) =>
+  !button.disabled && !button.hasAttribute("aria-disabled") && !button.classList.contains("busy") && !listOf(button).hasAttribute("aria-busy");
+
+test("the Running rigs refresh icon reads only the install and keeps the open rig and selection", async () => {
   const { w, $, sidebarButton, member, responses, fetched, errors } = await load();
   sidebarButton("kernel").click();
   member("advisor.lead").click();
@@ -261,17 +291,187 @@ test("Refresh reads the install again and keeps the open rig and selection", asy
   fixed.readAt = "2026-10-28T23:10:00.000Z";
   responses.install = fixed;
 
-  $("#refresh").click();
-  assert.equal($("#refresh").textContent, "Refreshing…");
+  const icon = $("#refresh-running");
+  assert.equal(icon.getAttribute("aria-label"), "Refresh running rigs");
+  assert.equal(icon.title, "Refresh running rigs");
+  assert.ok(icon.querySelector("svg"), "an inline SVG icon");
+  fetched.length = 0;
+  icon.click();
+  assert.ok(isBusy(icon), "disabled and spinning while it loads");
+  assert.ok(isIdle($("#refresh-definitions")), "the other section is not refreshing");
   await tick();
-  assert.equal(fetched.filter((u) => u === "api/install").length, 2);
-  assert.equal($("#refresh").textContent, "Refresh");
+  assert.deepEqual(fetched, ["api/install"], "only this section's endpoint is read");
+  assert.ok(isIdle(icon));
+  assert.match($("#sidebar-status").textContent, /^Running rigs refreshed at /);
+  assert.equal($("#running-body").hidden, false, "refreshing does not collapse the section");
+  assert.equal($("#read-at").textContent, `As of ${new w.Date(fixed.readAt).toLocaleTimeString()}`);
   assert.equal($("#rig-title").textContent, "kernel · in OpenRig");
   assert.match($("#panel").textContent, /Statusidle/, "selected seat shows its new status");
   assert.equal(member("advisor.lead").classList.contains("tone-bad"), false);
   assert.equal($("#status-badge").textContent, "running");
   assert.deepEqual(realErrors(errors), []);
   w.close();
+});
+
+test("the Definitions refresh icon reads only the definitions and keeps the open rig and selection", async () => {
+  const { w, $, sidebarButton, member, responses, fetched, errors } = await load();
+  sidebarButton("launch/factory/rig.yaml").click();
+  member("dev.qa").click();
+  const more = folders();
+  more.folders[0].rigs.push({ path: "mine/rig.yaml", spec: spec("starter") });
+  responses.rigs = more;
+
+  const icon = $("#refresh-definitions");
+  assert.equal(icon.getAttribute("aria-label"), "Refresh definitions");
+  assert.ok(icon.querySelector("svg"), "an inline SVG icon");
+  fetched.length = 0;
+  icon.click();
+  assert.ok(isBusy(icon));
+  assert.ok(isIdle($("#refresh-running")), "the other section is not refreshing");
+  await tick();
+  assert.deepEqual(fetched, ["api/rigs"], "only this section's endpoint is read");
+  assert.ok(isIdle(icon));
+  assert.match($("#sidebar-status").textContent, /^Definitions refreshed at /);
+  assert.ok(sidebarButton("mine/rig.yaml"), "the new definition is listed");
+  assert.equal($("#rig-title").textContent, "factory · definition in Built-in rigs");
+  assert.ok(member("dev.qa").classList.contains("selected"), "the selection is kept");
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
+
+test("a failed section refresh is reported in that section and does not stick", async () => {
+  const { w, $, $$, responses, errors } = await load();
+  responses.install = null; // the stand-in server answers 404
+  $("#refresh-running").click();
+  await tick();
+  assert.match($("#running-list").textContent, /Could not reach the viewer's server \(HTTP 404\)/);
+  assert.equal($("#sidebar-status").textContent, "Running rigs could not be refreshed. Could not reach the viewer's server (HTTP 404).");
+  assert.ok(isIdle($("#refresh-running")), "the icon is usable again");
+  assert.equal($$("#definition-list button").length, 3, "definitions are unaffected");
+  assert.doesNotMatch($("#definition-list").textContent, /Could not reach/);
+
+  responses.install = install();
+  $("#refresh-running").click();
+  await tick();
+  assert.equal($$("#running-list button").length, 3, "a later refresh recovers");
+  assert.match($("#sidebar-status").textContent, /^Running rigs refreshed at /);
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
+
+test("a busy refresh icon keeps keyboard focus and ignores more clicks", async () => {
+  const { w, d, $, fetched, hold, errors } = await load();
+  const icon = $("#refresh-running");
+  icon.focus();
+  const release = hold("api/install");
+  fetched.length = 0;
+  icon.click();
+  assert.ok(isBusy(icon));
+  assert.equal(d.activeElement, icon, "focus stays on the icon");
+  icon.click();
+  icon.click();
+  await tick();
+  assert.deepEqual(fetched, ["api/install"], "clicks while busy start nothing");
+  assert.ok(isBusy(icon), "still waiting for the held answer");
+  release();
+  await tick();
+  assert.ok(isIdle(icon));
+  assert.equal(d.activeElement, icon);
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+});
+
+// Both sections refreshing at once, answered in each order: neither icon
+// sticks, and the open rig and its selection are kept throughout.
+for (const first of ["api/install", "api/rigs"]) {
+  test(`both sections can refresh at once (${first} answers first)`, async () => {
+    const { w, $, sidebarButton, member, hold, responses, fetched, errors } = await load();
+    sidebarButton("kernel").click();
+    member("advisor.lead").click();
+    const fixed = install();
+    fixed.rigs.find((r) => r.name === "kernel").nodes[0] = seat("advisor.lead");
+    fixed.readAt = "2026-10-28T23:10:00.000Z";
+    responses.install = fixed;
+    const more = folders();
+    more.folders[0].rigs.push({ path: "mine/rig.yaml", spec: spec("starter") });
+    responses.rigs = more;
+
+    const icons = { "api/install": $("#refresh-running"), "api/rigs": $("#refresh-definitions") };
+    const release = { "api/install": hold("api/install"), "api/rigs": hold("api/rigs") };
+    const second = first === "api/install" ? "api/rigs" : "api/install";
+    const kept = () => {
+      assert.equal($("#rig-title").textContent, "kernel · in OpenRig");
+      assert.ok(member("advisor.lead").classList.contains("selected"));
+    };
+
+    fetched.length = 0;
+    icons["api/install"].click();
+    icons["api/rigs"].click();
+    await tick();
+    assert.deepEqual([...fetched].sort(), ["api/install", "api/rigs"]);
+    assert.ok(isBusy(icons["api/install"]) && isBusy(icons["api/rigs"]), "both are loading");
+
+    release[first]();
+    await tick();
+    assert.ok(isIdle(icons[first]));
+    assert.ok(isBusy(icons[second]), "the other refresh is still running");
+    kept();
+
+    release[second]();
+    await tick();
+    assert.ok(isIdle(icons["api/install"]) && isIdle(icons["api/rigs"]), "neither icon sticks");
+    kept();
+    assert.match($("#panel").textContent, /Statusidle/, "the selected seat shows its new status");
+    assert.equal($("#read-at").textContent, `As of ${new w.Date(fixed.readAt).toLocaleTimeString()}`);
+    assert.ok(sidebarButton("mine/rig.yaml"), "the new definition is listed");
+    assert.deepEqual(realErrors(errors), []);
+    w.close();
+  });
+}
+
+test("Running rigs and Definitions collapse from their headings and stay collapsed after a reload", async () => {
+  const { w, $, fetched, errors } = await load();
+  const toggle = $("#toggle-running");
+  assert.equal(toggle.tagName, "BUTTON", "a native button, so Enter and Space work");
+  assert.equal(toggle.getAttribute("aria-controls"), "running-body");
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.match(toggle.textContent, /Running rigs/);
+
+  toggle.click();
+  assert.equal($("#running-body").hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.ok($("#running-section").classList.contains("collapsed"));
+  assert.equal(w.localStorage.getItem("openrig-install-viewer.v1.running-collapsed"), "true");
+  assert.equal($("#definitions-body").hidden, false, "the other section stays open");
+
+  // The refresh icon still works while collapsed and does not toggle it.
+  fetched.length = 0;
+  $("#refresh-running").click();
+  await tick();
+  assert.deepEqual(fetched, ["api/install"]);
+  assert.equal($("#running-body").hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+
+  $("#toggle-definitions").click();
+  assert.equal($("#definitions-body").hidden, true);
+  assert.equal($("#toggle-definitions").getAttribute("aria-expanded"), "false");
+  const saved = {};
+  for (const k of ["openrig-install-viewer.v1.running-collapsed", "openrig-install-viewer.v1.definitions-collapsed"]) saved[k] = w.localStorage.getItem(k);
+  assert.deepEqual(realErrors(errors), []);
+  w.close();
+
+  const again = await load({ saved });
+  assert.equal(again.$("#running-body").hidden, true);
+  assert.equal(again.$("#definitions-body").hidden, true);
+  assert.equal(again.$("#toggle-running").getAttribute("aria-expanded"), "false");
+  assert.equal(again.$("#rig-title").textContent, "starter · in OpenRig", "the canvas still shows a rig");
+  again.$("#toggle-running").click();
+  assert.equal(again.$("#running-body").hidden, false);
+  assert.equal(again.$("#toggle-running").getAttribute("aria-expanded"), "true");
+  assert.equal(again.w.localStorage.getItem("openrig-install-viewer.v1.running-collapsed"), "false");
+  assert.equal(again.$$("#running-list button").length, 3);
+  assert.deepEqual(realErrors(again.errors), []);
+  again.w.close();
 });
 
 test("an unreachable daemon is explained and definitions still show", async () => {

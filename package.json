@@ -1,8 +1,8 @@
 {
-  "name": "openrig-install-viewer",
+  "name": "openrig-status",
   "version": "0.3.0",
   "private": true,
-  "description": "Read-only view of the local OpenRig install: running rigs with seat status, and rig definitions",
+  "description": "OpenRig Status: read-only view of the local OpenRig install, its running rigs with seat status, and rig definitions",
   "scripts": {
     "test": "node --test \"tests/*.test.js\""
   },

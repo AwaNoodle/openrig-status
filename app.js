@@ -1,4 +1,4 @@
-// OpenRig install viewer. Shows the rigs the local daemon is running (with
+// OpenRig Status. Shows the rigs the local daemon is running (with
 // seat status) and the rig definitions in the mounted spec folders, as read
 // from server/server.js. Read-only: nothing here changes a rig.
 // Spec rules live in rig-model.js, YAML in rig-yaml.js, geometry in
@@ -14,6 +14,11 @@
   const LAST_VIEW_KEY = "openrig-install-viewer.v1.last";
   const PANEL_WIDTH_KEY = "openrig-install-viewer.v1.inspector-width";
   const PANEL_COLLAPSED_KEY = "openrig-install-viewer.v1.inspector-collapsed";
+  // New keys; the "install-viewer" prefix only matches the keys above.
+  const SECTION_COLLAPSED_KEYS = {
+    running: "openrig-install-viewer.v1.running-collapsed",
+    definitions: "openrig-install-viewer.v1.definitions-collapsed",
+  };
   // The details panel never gets narrower than it starts, and never so wide
   // that the rig list and a usable strip of canvas disappear.
   const PANEL_MIN = 340;
@@ -40,9 +45,16 @@
   };
 
   const $ = (id) => document.getElementById(id);
+  const sidebarSection = (name) => ({
+    section: $(`${name}-section`),
+    toggle: $(`toggle-${name}`),
+    body: $(`${name}-body`),
+    refresh: $(`refresh-${name}`),
+  });
   const el = {
-    refresh: $("refresh"),
+    sections: { running: sidebarSection("running"), definitions: sidebarSection("definitions") },
     readAt: $("read-at"),
+    sidebarStatus: $("sidebar-status"),
     runningList: $("running-list"),
     definitionList: $("definition-list"),
     rigTitle: $("rig-title"),
@@ -69,8 +81,11 @@
   const state = {
     install: null, // from /api/install: { daemon, readAt, rigs }
     folders: [], // from /api/rigs
-    loadError: null,
-    loading: false,
+    foldersRead: false,
+    offline: null, // why the page cannot read anything at all
+    // Per sidebar section: "running" reads /api/install, "definitions" /api/rigs.
+    errors: { running: null, definitions: null },
+    loading: { running: false, definitions: false },
     // What is open: { kind: "running", rigId } or { kind: "definition", folderId, path }.
     view: null,
     rig: null, // the spec being drawn
@@ -181,8 +196,29 @@
 
   // ---------- loading ----------
 
-  // A request that takes this long is given up on, so Refresh never sticks.
+  // A request that takes this long is given up on, so a refresh never sticks.
   const LOAD_TIMEOUT_MS = 20000;
+
+  // Each sidebar section reads its own endpoint, so each can refresh alone.
+  const SECTIONS = {
+    running: {
+      label: "Running rigs",
+      url: "api/install",
+      store: (data) => {
+        state.install = data;
+      },
+    },
+    definitions: {
+      label: "Definitions",
+      url: "api/rigs",
+      store: (data) => {
+        state.folders = Array.isArray(data.folders) ? data.folders : [];
+        state.foldersRead = true;
+      },
+    },
+  };
+
+  const loadProblem = () => state.offline || state.errors.running || state.errors.definitions;
 
   function getJson(url) {
     const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(LOAD_TIMEOUT_MS) : undefined;
@@ -192,27 +228,41 @@
     });
   }
 
-  function load() {
+  // Reads the named sections (both by default), then reopens the open rig
+  // once, so the first load still opens the first running rig.
+  function load(names = Object.keys(SECTIONS)) {
     if (!/^https?:$/.test(window.location.protocol) || typeof window.fetch !== "function") {
-      state.loadError = "Open this page through its server (docker compose up, see README) to see the install.";
+      state.offline = "Open this page through its server (docker compose up, see README) to see the install.";
       render();
       return Promise.resolve();
     }
-    state.loading = true;
+    for (const name of names) state.loading[name] = true;
     renderSidebar();
-    return Promise.all([getJson("api/install"), getJson("api/rigs")])
-      .then(([install, rigs]) => {
-        state.install = install;
-        state.folders = Array.isArray(rigs.folders) ? rigs.folders : [];
-        state.loadError = null;
+    return Promise.all(names.map(readSection)).finally(() => {
+      for (const name of names) state.loading[name] = false;
+      reopen();
+    });
+  }
+
+  function readSection(name) {
+    return getJson(SECTIONS[name].url)
+      .then((data) => {
+        SECTIONS[name].store(data);
+        state.errors[name] = null;
       })
       .catch((err) => {
-        state.loadError = `Could not reach the viewer's server (${err.message}).`;
-      })
-      .finally(() => {
-        state.loading = false;
-        reopen();
+        state.errors[name] = `Could not reach the viewer's server (${err.message}).`;
       });
+  }
+
+  // Says politely, for screen readers, how a refresh the person asked for
+  // ended. The time keeps a repeat refresh from being an unchanged message.
+  function announceRefresh(name) {
+    const { label } = SECTIONS[name];
+    const problem = state.offline || state.errors[name];
+    el.sidebarStatus.textContent = problem
+      ? `${label} could not be refreshed. ${problem}`
+      : `${label} refreshed at ${new Date().toLocaleTimeString()}.`;
   }
 
   function findRunning(rigId) {
@@ -300,13 +350,34 @@
     );
   }
 
+  // While a section loads its icon spins and ignores clicks. It uses
+  // aria-disabled, not disabled, so a keyboard user keeps focus on it; the
+  // list it fills is marked busy.
+  function renderSectionBusy(name, list) {
+    const busy = state.loading[name];
+    const button = el.sections[name].refresh;
+    button.classList.toggle("busy", busy);
+    if (busy) {
+      button.setAttribute("aria-disabled", "true");
+      list.setAttribute("aria-busy", "true");
+    } else {
+      button.removeAttribute("aria-disabled");
+      list.removeAttribute("aria-busy");
+    }
+  }
+
   function renderSidebar() {
-    el.refresh.disabled = state.loading;
-    el.refresh.textContent = state.loading ? "Refreshing…" : "Refresh";
+    renderSectionBusy("running", el.runningList);
+    renderSectionBusy("definitions", el.definitionList);
+    renderRunning();
+    renderDefinitions();
+  }
+
+  function renderRunning() {
     el.runningList.replaceChildren();
-    el.definitionList.replaceChildren();
-    if (state.loadError) {
-      el.runningList.append(h("p", { class: "status-note warning", text: state.loadError }));
+    const error = state.offline || state.errors.running;
+    if (error) {
+      el.runningList.append(h("p", { class: "status-note warning", text: error }));
       el.readAt.textContent = "";
       return;
     }
@@ -337,7 +408,19 @@
       );
     }
     el.runningList.append(list);
+  }
 
+  function renderDefinitions() {
+    el.definitionList.replaceChildren();
+    if (state.offline) return;
+    if (state.errors.definitions) {
+      el.definitionList.append(h("p", { class: "status-note warning", text: state.errors.definitions }));
+      return;
+    }
+    if (!state.foldersRead) {
+      el.definitionList.append(h("p", { class: "note", text: "Loading…" }));
+      return;
+    }
     for (const folder of state.folders) {
       const section = h("section", { class: "folder" }, h("h3", { text: folder.label }));
       if (folder.error) section.append(h("p", { class: "status-note warning", text: folder.error }));
@@ -371,7 +454,7 @@
     el.statusBadge.className = "badge";
     el.statusBadge.textContent = "";
     if (!state.view) {
-      el.rigTitle.textContent = state.loadError ? "" : "No rig open";
+      el.rigTitle.textContent = loadProblem() ? "" : "No rig open";
       return;
     }
     const name = state.rig && typeof state.rig.name === "string" ? state.rig.name : "(no name)";
@@ -433,7 +516,7 @@
       el.empty.hidden = false;
       el.empty.textContent = state.cannotDraw
         ? `This rig cannot be drawn: ${state.cannotDraw}.`
-        : state.loadError || (state.install ? "Nothing to show. Pick a rig on the left." : "Loading…");
+        : loadProblem() || (state.install ? "Nothing to show. Pick a rig on the left." : "Loading…");
       return;
     }
     el.empty.hidden = true;
@@ -826,7 +909,7 @@
     el.panel.append(...content.flat().filter(Boolean));
   }
 
-  // Drops a selection whose target no longer exists (e.g. after Refresh).
+  // Drops a selection whose target no longer exists (e.g. after a refresh).
   function checkSelection() {
     const sel = state.selected;
     if (!sel) return;
@@ -961,6 +1044,27 @@
   // saved width for when the window is wide again.
   window.addEventListener("resize", () => setPanelWidth(Number(loadSetting(PANEL_WIDTH_KEY)) || panel.width, { save: false }));
 
+  // ---------- sidebar sections: collapse and refresh ----------
+
+  function setSectionCollapsed(name, collapsed, { save = true } = {}) {
+    const { section, toggle, body } = el.sections[name];
+    section.classList.toggle("collapsed", collapsed);
+    body.hidden = collapsed;
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    if (save) saveSetting(SECTION_COLLAPSED_KEYS[name], String(collapsed));
+  }
+
+  // The toggle and the refresh icon are separate buttons, so refreshing
+  // never collapses a section.
+  for (const name of Object.keys(SECTIONS)) {
+    const { toggle, body, refresh } = el.sections[name];
+    toggle.addEventListener("click", () => setSectionCollapsed(name, !body.hidden));
+    refresh.addEventListener("click", () => {
+      if (state.loading[name]) return;
+      load([name]).then(() => announceRefresh(name));
+    });
+  }
+
   // ---------- events ----------
 
   el.canvas.addEventListener("click", (event) => {
@@ -972,7 +1076,6 @@
     if (event.key === "Escape" && state.selected) clearSelection();
   });
 
-  el.refresh.addEventListener("click", () => load());
   el.tabDetails.addEventListener("click", () => {
     state.tab = "details";
     render();
@@ -986,6 +1089,7 @@
 
   setPanelWidth(Number(loadSetting(PANEL_WIDTH_KEY)), { save: false });
   setPanelCollapsed(loadSetting(PANEL_COLLAPSED_KEY) === "true", { save: false });
+  for (const [name, key] of Object.entries(SECTION_COLLAPSED_KEYS)) setSectionCollapsed(name, loadSetting(key) === "true", { save: false });
   renderMarkers();
   renderLegend();
   render();

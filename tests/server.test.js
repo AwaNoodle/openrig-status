@@ -117,7 +117,7 @@ test("server serves the app files and the scanned rigs", async () => {
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-type"), /text\/html/);
     assert.match(page.headers.get("content-security-policy"), /script-src 'self'/);
-    assert.match(await page.text(), /<title>OpenRig Install<\/title>/);
+    assert.match(await page.text(), /<title>OpenRig Status<\/title>/);
     for (const route of Object.keys(APP_FILES)) {
       assert.equal((await fetch(`${base}${route}`)).status, 200, route);
     }

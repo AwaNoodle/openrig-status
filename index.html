@@ -3,31 +3,66 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>OpenRig Install</title>
+    <title>OpenRig Status</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <header class="topbar">
       <div>
-        <h1>OpenRig Install</h1>
+        <h1>OpenRig Status</h1>
         <p class="hint">
           The rigs running in this OpenRig install, with their topology and seat status, and the rig definitions in its
           spec folders. Read-only. Status is as of the last refresh.
         </p>
       </div>
-      <button id="refresh" type="button">Refresh</button>
     </header>
 
     <main class="layout">
       <aside class="sidebar" aria-label="Rigs">
-        <section aria-labelledby="running-heading">
-          <h2 id="running-heading">Running rigs</h2>
-          <p id="read-at" class="note"></p>
-          <div id="running-list"></div>
+        <!-- Each section collapses from its heading and refreshes on its own. -->
+        <p id="sidebar-status" class="visually-hidden" role="status" aria-live="polite"></p>
+        <section id="running-section" class="sidebar-section" aria-labelledby="running-heading">
+          <div class="section-header">
+            <h2 id="running-heading">
+              <button id="toggle-running" type="button" class="section-toggle" aria-expanded="true" aria-controls="running-body">
+                <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                  <path d="M4 6l4 4 4-4" />
+                </svg>
+                Running rigs
+              </button>
+            </h2>
+            <button id="refresh-running" type="button" class="icon-btn" aria-label="Refresh running rigs" title="Refresh running rigs">
+              <svg class="refresh-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" />
+                <path d="M12.5 1.5v3h-3" />
+              </svg>
+            </button>
+          </div>
+          <div id="running-body">
+            <p id="read-at" class="note"></p>
+            <div id="running-list"></div>
+          </div>
         </section>
-        <section class="definitions" aria-labelledby="definitions-heading">
-          <h2 id="definitions-heading">Definitions</h2>
-          <div id="definition-list"></div>
+        <section id="definitions-section" class="sidebar-section definitions" aria-labelledby="definitions-heading">
+          <div class="section-header">
+            <h2 id="definitions-heading">
+              <button id="toggle-definitions" type="button" class="section-toggle" aria-expanded="true" aria-controls="definitions-body">
+                <svg class="chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                  <path d="M4 6l4 4 4-4" />
+                </svg>
+                Definitions
+              </button>
+            </h2>
+            <button id="refresh-definitions" type="button" class="icon-btn" aria-label="Refresh definitions" title="Refresh definitions">
+              <svg class="refresh-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" />
+                <path d="M12.5 1.5v3h-3" />
+              </svg>
+            </button>
+          </div>
+          <div id="definitions-body">
+            <div id="definition-list"></div>
+          </div>
         </section>
       </aside>
 
