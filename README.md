@@ -1,5 +1,9 @@
 # OpenRig Status
 
+[![CI](https://github.com/AwaNoodle/openrig-status/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AwaNoodle/openrig-status/actions/workflows/ci.yml?query=branch%3Amain)
+![Node.js 22](https://img.shields.io/badge/node-22-339933?logo=nodedotjs&logoColor=white)
+![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)
+
 A read-only status page for the local OpenRig install:
 
 - **Running rigs**: the rigs the OpenRig daemon has, drawn with their pods, members and links,
